@@ -68,6 +68,8 @@ def main():
     parser.add_argument('-lg', '--lutris-game-dir', type=directory,
                         default=os.path.join(os.path.expanduser('~'), 'games'),
                         help='Lutris games install dir.')
+    parser.add_argument('-n', '--no-write', action='store_true',
+                        help="")
 
     args = parser.parse_args()
 
@@ -94,7 +96,7 @@ def main():
         ts = int(datetime.utcnow().timestamp())
         root_dir = Path(args.game_list).parents[0]
         exe = os.path.join(root_dir, entry)
-        working_dir = Path(exe).parents[0]
+        working_dir = str(Path(exe).parents[0])
         file = Path(entry).parts[1]
 
         # Generate game name and slug from filename
@@ -111,7 +113,7 @@ def main():
         config_file = '{slug}-{ts}'.format(slug=slug, ts=ts)
         config_file_path = os.path.join(args.lutris_yml_dir, "{}.yml".format(config_file))
         config = {
-            args.runner: {},
+            "wine": {},
             "game": {
                 "exe": exe,
                 "prefix": os.path.expanduser("~/.wine"),
