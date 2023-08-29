@@ -2,7 +2,6 @@
 import requests, sqlite3, os, base64
 
 # Vars
-user = ''
 dbpath = ''
 dim = ''
 auth = ''
@@ -10,8 +9,7 @@ covpath = ''
 
 # Main function
 def main():
-    global user, dbpath, dim, auth, covpath
-    user = GetUser()
+    global dbpath, dim, auth, covpath
     dbpath = os.path.expanduser("~/.local/share/lutris/pga.db")
     dim = "460x215"
     covpath = os.path.expanduser("~/.cache/lutris/banners/")
