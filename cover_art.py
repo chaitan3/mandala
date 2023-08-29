@@ -24,31 +24,6 @@ def main():
 ####### FUNCTIONS
 
 
-def GetUser():
-    try:
-        return os.getlogin()
-    except:
-        print("Could not get session username")
-        exit(1)
-
-def GetCoverType():
-    global covpath
-    questions = [
-    inquirer.List('type',
-                    message="Would you like to download Steam banners or Steam vertical covers?",
-                    choices=['Banner (460x215)', 'Vertical (600x900)'],
-                ),
-    ]
-    ans = inquirer.prompt(questions)["type"]
-    print('Cover type set to ' + ans + '\n')
-    if ans == 'Banner (460x215)':
-        covpath = '/home/' + user + '/.cache/lutris/banners/'
-        dim = '460x215'
-    else:
-        covpath = '/home/' + user + '/.cache/lutris/coverart/'
-        dim = '600x900'
-    return dim
-
 def SaveAPIKey(key):
     with open('./apikey.txt', 'w') as f:
         f.write(key)

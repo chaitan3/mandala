@@ -88,6 +88,8 @@ def main():
         print("SQLite error, is {} a valid Lutris database?".format(args.lutris_database))
         sys.exit(1)
     game_id = cur.fetchone()[0] + 1
+    c = cur.execute('SELECT slug FROM games')
+    exist_games = [x[0] for x in c.fetchall()]
     
     # Scan dir for ROMs
     with open(args.game_list, 'r') as f:
@@ -108,6 +110,8 @@ def main():
         slug = re.sub(r"[^0-9A-Za-z']", " ", game)          # Split on nonword characters
         slug = slug.replace("'", "")                        # Strip apostrophe
         slug = re.sub(r"\s+", "-", slug).strip("-").lower() # Replace whitespace with dashes
+        if slug in exist_games:
+            continue
 
         # Data for YML file
         config_file = '{slug}-{ts}'.format(slug=slug, ts=ts)
