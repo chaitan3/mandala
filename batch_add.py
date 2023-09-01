@@ -120,7 +120,7 @@ def main():
             "wine": {},
             "game": {
                 "exe": exe,
-                "prefix": os.path.expanduser("~/.wine"),
+                "prefix": "~/.wine"
                 "working_dir": working_dir
             },
             "system": {}
