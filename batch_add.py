@@ -94,15 +94,15 @@ def main():
     # Scan dir for ROMs
     with open(args.game_list, 'r') as f:
         exes = [x.rstrip('\n') for x in f.readlines()]
+    root_dir = Path(args.game_list).parents[0]
     for entry in exes:
         ts = int(datetime.utcnow().timestamp())
-        root_dir = Path(args.game_list).parents[0]
         exe = os.path.join(root_dir, entry)
         working_dir = str(Path(exe).parents[0])
-        file = Path(entry).parts[1]
+        folder = Path(entry).parts[0]
 
         # Generate game name and slug from filename
-        game = re.sub(r"\..*", "", os.path.basename(file))  # Strip extension
+        game = re.sub(r"\..*", "", os.path.basename(folder))  # Strip extension
         #for token in args.strip_filename:
         #    game = game.replace(token, "")                  # Strip tokens
         game = re.sub(r"\s+", " ", game).strip(" ")         # Remove excess whitespace
@@ -116,11 +116,12 @@ def main():
         # Data for YML file
         config_file = '{slug}-{ts}'.format(slug=slug, ts=ts)
         config_file_path = os.path.join(args.lutris_yml_dir, "{}.yml".format(config_file))
+        wine_prefix = os.path.expanduser("~/.wine/" + slug)
         config = {
             "wine": {},
             "game": {
                 "exe": exe,
-                "prefix": "~/.wine"
+                "prefix": wine_prefix,
                 "working_dir": working_dir
             },
             "system": {}
@@ -153,7 +154,7 @@ def main():
 
         # Output to console
         if args.no_write:
-            print("file: {}".format(file))
+            print("file: {}".format(folder))
             print("SQLite:\n{}".format(values)),
             print("YML at {ymlfile}:\n{config}\n".format(ymlfile=config_file_path,
                                                          config=yaml.dump(config, default_flow_style=False)))
@@ -167,7 +168,6 @@ def main():
                 columns = ','.join(values.keys()),
                 placeholders = ','.join('?' * len(values))
             )
-
             cur.execute(query, list(values.values()))
             conn.commit()
 
