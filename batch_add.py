@@ -9,6 +9,9 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+import config as cfg
+import cover_art
+
 def option_list(options):
     """Option list type for argparse
 
@@ -51,25 +54,36 @@ def directory(path):
     else:
         return path
 
+def get_or_create_category(conn, cur, category_name):
+    cur.execute("SELECT id FROM categories WHERE name = ?", (category_name,))
+    row = cur.fetchone()
+    if row:
+        return row[0]
+    cur.execute("INSERT INTO categories (name) VALUES (?)", (category_name,))
+    conn.commit()
+    return cur.lastrowid
+
 def main():
     parser = argparse.ArgumentParser(description='Scan a directory for ROMs to add to Lutris.')
     
     # Required arguments
-    parser.add_argument('-l', '--game_list', required=True,
+    parser.add_argument('-l', '--game_list', default=cfg.GAMES_LIST,
                         help='Directory to scan for games.')
 
     # Lutris paths
     parser.add_argument('-ld', '--lutris-database', type=str,
-                        default=os.path.join(os.path.expanduser('~'), '.local', 'share', 'lutris', 'pga.db'),
+                        default=cfg.LUTRIS_DATABASE,
                         help='Path to the Lutris SQLite database.')
     parser.add_argument('-ly', '--lutris-yml-dir', type=directory,
-                        default=os.path.join(os.path.expanduser('~'), '.config', 'lutris', 'games'),
+                        default=cfg.LUTRIS_YML_DIR,
                         help='Directory containing Lutris yml files.')
     parser.add_argument('-lg', '--lutris-game-dir', type=directory,
-                        default=os.path.join(os.path.expanduser('~'), 'games'),
+                        default=cfg.LUTRIS_GAME_DIR,
                         help='Lutris games install dir.')
     parser.add_argument('-n', '--no-write', action='store_true',
                         help="")
+    parser.add_argument('--no-cover', action='store_true',
+                        help="Skip fetching cover art from SteamGridDB.")
 
     args = parser.parse_args()
 
@@ -170,6 +184,19 @@ def main():
             )
             cur.execute(query, list(values.values()))
             conn.commit()
+
+            if not args.no_cover and cfg.FETCH_COVER_ART:
+                auth = cover_art.get_api_key()
+                if auth:
+                    cover_art.download_cover(slug, auth)
+                else:
+                    print("Warning: No SteamGridDB API key found, skipping cover art")
+
+            if cfg.DEFAULT_CATEGORY:
+                category_id = get_or_create_category(conn, cur, cfg.DEFAULT_CATEGORY)
+                cur.execute("INSERT INTO games_categories (game_id, category_id) VALUES (?, ?)",
+                            (game_id, category_id))
+                conn.commit()
 
         game_id += 1
 

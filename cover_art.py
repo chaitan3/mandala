@@ -1,100 +1,81 @@
-# Import necessary modules
-import requests, sqlite3, os, base64
+import os
+import requests
+import sqlite3
 
-# Vars
-dbpath = ''
-dim = ''
-auth = ''
-covpath = ''
+import config as cfg
 
-# Main function
-def main():
-    global dbpath, dim, auth, covpath
-    dbpath = os.path.expanduser("~/.local/share/lutris/pga.db")
-    dim = "460x215"
-    covpath = os.path.expanduser("~/.cache/lutris/banners/")
-    dim = "600x900"
-    covpath = os.path.expanduser("~/.cache/lutris/coverart/")
-    auth = GetAPIKey()
-    co = DBConnect()
-    GetGamesList(co)
-
-####### FUNCTIONS
-
-
-def SaveAPIKey(key):
-    with open('./apikey.txt', 'w') as f:
-        f.write(key)
-
-def GetAPIKey():
-    if os.path.isfile('./apikey.txt'):
-        with open('./apikey.txt', 'r') as f:
+def get_api_key():
+    if os.path.isfile(cfg.API_KEY_FILE):
+        with open(cfg.API_KEY_FILE, 'r') as f:
             key = f.read().rstrip('\n')
-            auth = {'Authorization': 'Bearer ' + key}
-            return auth
-    else:
-        return ''
+            return {'Authorization': 'Bearer ' + key}
+    return None
 
-def SetAPIKey():
-    print("Could not find API key")
-    print('You need a SteamGriDB API key to use this script.')
-    print('You can get one by using your Steam account and heading here: https://www.steamgriddb.com/profile/preferences/api\n')
-    api = input("Enter your SteamGridDB API key: ")
+def set_api_key(api):
     auth = {'Authorization': 'Bearer ' + api}
-    TestAPI(auth, api)
-
-def TestAPI(key, api):
-    r = requests.get('https://www.steamgriddb.com/api/v2/grids/game/1?dimensions=600x900', headers=key)
+    r = requests.get('https://www.steamgriddb.com/api/v2/grids/game/1?dimensions=' + cfg.COVER_DIM, headers=auth)
     if r.status_code == 200:
-        print("API key is valid, saving...")
-        SaveAPIKey(api)
-    else:
-        print("API key is invalid")
-        exit(1)
+        with open(cfg.API_KEY_FILE, 'w') as f:
+            f.write(api)
+        return True
+    return False
 
-def DBConnect():
-    try:
-        conn = sqlite3.connect(dbpath)
-    except:
-        print("Could not find Lutris database 'pga.db'. You can manually edit script's path if necessary")
-        exit(1)
-    return conn
-
-# Search for a game by name via Lutris database, then get the grid data
-def SearchGame(game):
+def search_game(game, auth):
     res = requests.get('https://www.steamgriddb.com/api/v2/search/autocomplete/' + game, headers=auth).json()
-    if len(res["data"]) == 0:
-        print("Could not find a cover for game " + game)
-    else:
-        print("Found game " + game.replace('-', ' ').title())
-        id = res["data"][0]["id"]
-        return id
+    if len(res.get("data", [])) == 0:
+        return None
+    return res["data"][0]["id"]
 
-# Download cover by searching for the game via its name, then via its SteamGriDB's ID
-def DownloadCover(name):
-    print("Downloading cover for " + name.replace('-', ' ').title())
-    gameid = SearchGame(name)
-    grids = requests.get('https://www.steamgriddb.com/api/v2/grids/game/' + str(gameid) + '?dimensions=' + dim, headers=auth).json()
+def download_cover(slug, auth, verbose=True):
+    if not os.path.isdir(cfg.COVER_PATH):
+        os.makedirs(cfg.COVER_PATH, exist_ok=True)
+    
+    cover_file = os.path.join(cfg.COVER_PATH, slug + '.jpg')
+    if os.path.isfile(cover_file):
+        if verbose:
+            print("  Cover for {} already exists".format(slug.replace('-', ' ').title()))
+        return False
+    
+    gameid = search_game(slug, auth)
+    if not gameid:
+        if verbose:
+            print("  Could not find cover for {}".format(slug.replace('-', ' ').title()))
+        return False
+    
+    grids = requests.get(
+        'https://www.steamgriddb.com/api/v2/grids/game/' + str(gameid) + '?dimensions=' + cfg.COVER_DIM,
+        headers=auth
+    ).json()
+    
     try:
         url = grids["data"][0]["url"]
-    except:
-        print("Could not find a cover for game " + name)
-        return
+    except (KeyError, IndexError):
+        if verbose:
+            print("  Could not find cover for {}".format(slug.replace('-', ' ').title()))
+        return False
+    
     r = requests.get(url)
-    with open(covpath + name + '.jpg', 'wb') as f:
+    with open(cover_file, 'wb') as f:
         f.write(r.content)
+    
+    if verbose:
+        print("  Downloaded cover for {}".format(slug.replace('-', ' ').title()))
+    return True
 
-# Get all games and for each game, check if it already has a cover
-def GetGamesList(co):
-    c = co.execute('SELECT slug FROM games')
+def fetch_all_missing_covers(dbpath, verbose=True):
+    auth = get_api_key()
+    if not auth:
+        if verbose:
+            print("No SteamGridDB API key found in {}".format(cfg.API_KEY_FILE))
+        return 0
+    
+    conn = sqlite3.connect(dbpath)
+    c = conn.execute('SELECT slug FROM games')
     games = c.fetchall()
+    conn.close()
+    
+    count = 0
     for entry in games:
-        title = entry[0]
-        if not os.path.isfile(covpath + title + '.jpg'):
-            # If not, download it
-            DownloadCover(title)
-        else:
-            print("Cover for " + title.replace('-', ' ').title() + " already exists")
-
-if __name__ == '__main__':
-    main()
+        if download_cover(entry[0], auth, verbose):
+            count += 1
+    return count
