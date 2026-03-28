@@ -4,6 +4,7 @@ import re
 import os
 import sys
 import argparse
+import logging
 import yaml
 import sqlite3
 from datetime import datetime
@@ -11,6 +12,16 @@ from pathlib import Path
 
 import config as cfg
 import cover_art
+
+logger = logging.getLogger(__name__)
+
+def setup_logging(verbose=True):
+    level = logging.DEBUG if verbose else logging.WARNING
+    logging.basicConfig(
+        level=level,
+        format=cfg.LOG_FORMAT,
+        handlers=[logging.StreamHandler(sys.stdout)]
+    )
 
 def option_list(options):
     """Option list type for argparse
@@ -58,19 +69,17 @@ def get_or_create_category(conn, cur, category_name):
     cur.execute("SELECT id FROM categories WHERE name = ?", (category_name,))
     row = cur.fetchone()
     if row:
+        logger.debug("Found existing category '%s' with ID %d", category_name, row[0])
         return row[0]
     cur.execute("INSERT INTO categories (name) VALUES (?)", (category_name,))
     conn.commit()
+    logger.info("Created new category '%s' with ID %d", category_name, cur.lastrowid)
     return cur.lastrowid
 
 def main():
     parser = argparse.ArgumentParser(description='Scan a directory for ROMs to add to Lutris.')
-    
-    # Required arguments
     parser.add_argument('-l', '--game_list', default=cfg.GAMES_LIST,
                         help='Directory to scan for games.')
-
-    # Lutris paths
     parser.add_argument('-ld', '--lutris-database', type=str,
                         default=cfg.LUTRIS_DATABASE,
                         help='Path to the Lutris SQLite database.')
@@ -84,50 +93,64 @@ def main():
                         help="")
     parser.add_argument('--no-cover', action='store_true',
                         help="Skip fetching cover art from SteamGridDB.")
+    parser.add_argument('-v', '--verbose', action='store_true',
+                        help="Enable verbose output.")
 
     args = parser.parse_args()
+    
+    setup_logging(verbose=args.verbose)
+    
+    logger.info("Starting batch_add.py")
+    logger.debug("Game list: %s", args.game_list)
+    logger.debug("Lutris database: %s", args.lutris_database)
+    logger.debug("Lutris YML dir: %s", args.lutris_yml_dir)
 
-    # Lutris SQLite db
     if os.path.isfile(args.lutris_database):
         conn = sqlite3.connect(args.lutris_database)
         cur = conn.cursor()
+        logger.info("Connected to Lutris database")
     else:
-        print("Error opening database {}".format(args.lutris_database))
+        logger.error("Cannot open database: %s", args.lutris_database)
         sys.exit(1)
 
-    # Get max game ID to increment from
     try:
         cur.execute("select max(id) from games")
     except sqlite3.OperationalError:
-        print("SQLite error, is {} a valid Lutris database?".format(args.lutris_database))
+        logger.error("SQLite error: %s is not a valid Lutris database", args.lutris_database)
         sys.exit(1)
     game_id = cur.fetchone()[0] + 1
+    logger.info("Next game ID will be %d", game_id)
+    
     c = cur.execute('SELECT slug FROM games')
     exist_games = [x[0] for x in c.fetchall()]
+    logger.debug("Found %d existing games in database", len(exist_games))
     
-    # Scan dir for ROMs
     with open(args.game_list, 'r') as f:
         exes = [x.rstrip('\n') for x in f.readlines()]
+    logger.info("Read %d entries from game list", len(exes))
+    
     root_dir = Path(args.game_list).parents[0]
+    added_count = 0
+    skipped_count = 0
+    
     for entry in exes:
         ts = int(datetime.utcnow().timestamp())
         exe = os.path.join(root_dir, entry)
         working_dir = str(Path(exe).parents[0])
         folder = Path(entry).parts[0]
 
-        # Generate game name and slug from filename
-        game = re.sub(r"\..*", "", os.path.basename(folder))  # Strip extension
-        #for token in args.strip_filename:
-        #    game = game.replace(token, "")                  # Strip tokens
-        game = re.sub(r"\s+", " ", game).strip(" ")         # Remove excess whitespace
+        game = re.sub(r"\..*", "", os.path.basename(folder))
+        game = re.sub(r"\s+", " ", game).strip(" ")
 
-        slug = re.sub(r"[^0-9A-Za-z']", " ", game)          # Split on nonword characters
-        slug = slug.replace("'", "")                        # Strip apostrophe
-        slug = re.sub(r"\s+", "-", slug).strip("-").lower() # Replace whitespace with dashes
+        slug = re.sub(r"[^0-9A-Za-z']", " ", game)
+        slug = slug.replace("'", "")
+        slug = re.sub(r"\s+", "-", slug).strip("-").lower()
+        
         if slug in exist_games:
+            logger.debug("Skipping existing game: %s (%s)", game, slug)
+            skipped_count += 1
             continue
 
-        # Data for YML file
         config_file = '{slug}-{ts}'.format(slug=slug, ts=ts)
         config_file_path = os.path.join(args.lutris_yml_dir, "{}.yml".format(config_file))
         wine_prefix = os.path.expanduser("~/.wine/" + slug)
@@ -141,7 +164,6 @@ def main():
             "system": {}
         }
 
-        # Data for Lutris DB
         values = {
             "id": game_id,
             "name": game,
@@ -166,17 +188,14 @@ def main():
             "service_id": None
         }
 
-        # Output to console
         if args.no_write:
-            print("file: {}".format(folder))
-            print("SQLite:\n{}".format(values)),
-            print("YML at {ymlfile}:\n{config}\n".format(ymlfile=config_file_path,
-                                                         config=yaml.dump(config, default_flow_style=False)))
-        
-        # Write to DB/filesystem
+            logger.info("[DRY RUN] Would add game: %s (%s)", game, slug)
+            logger.debug("  Executable: %s", exe)
+            logger.debug("  YML file: %s", config_file_path)
         else:
             with open(config_file_path, 'w') as f:
                 yaml.dump(config, f, default_flow_style=False)
+            logger.debug("Wrote YML config to %s", config_file_path)
             
             query = "INSERT INTO games ({columns}) VALUES ({placeholders})".format(
                 columns = ','.join(values.keys()),
@@ -184,22 +203,30 @@ def main():
             )
             cur.execute(query, list(values.values()))
             conn.commit()
+            
+            logger.info("Added game to database: %s (%s) with ID %d", game, slug, game_id)
+            added_count += 1
 
-            if not args.no_cover and cfg.FETCH_COVER_ART:
+            if not args.no_cover:
                 auth = cover_art.get_api_key()
                 if auth:
-                    cover_art.download_cover(slug, auth)
+                    if cfg.FETCH_COVER_ART:
+                        cover_art.download_cover(slug, auth)
+                    if cfg.FETCH_BANNER_ART:
+                        cover_art.download_banner(slug, auth)
                 else:
-                    print("Warning: No SteamGridDB API key found, skipping cover art")
+                    logger.warning("No SteamGridDB API key found, skipping cover art")
 
             if cfg.DEFAULT_CATEGORY:
                 category_id = get_or_create_category(conn, cur, cfg.DEFAULT_CATEGORY)
                 cur.execute("INSERT INTO games_categories (game_id, category_id) VALUES (?, ?)",
                             (game_id, category_id))
                 conn.commit()
+                logger.debug("Added game %s to category '%s'", slug, cfg.DEFAULT_CATEGORY)
 
         game_id += 1
 
+    logger.info("Batch add complete. Added: %d, Skipped: %d", added_count, skipped_count)
 
 if __name__ == '__main__':
     main()
