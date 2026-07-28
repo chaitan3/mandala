@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 STEAM_CDN_URLS = {
     "Cover": "https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900_2x.jpg",
-    "Banner": "https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg",
+    "Banner": "https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/header_2x.jpg",
 }
 
 
