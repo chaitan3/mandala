@@ -15,5 +15,7 @@ COVER_PATH = os.path.expanduser("~/.local/share/lutris/coverart/")
 BANNER_DIM = "460x215"
 BANNER_PATH = os.path.expanduser("~/.local/share/lutris/banners/")
 
+USE_STEAM_OFFICIAL_ART = True
+
 LOG_LEVEL = "INFO"
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"

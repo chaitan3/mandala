@@ -9,6 +9,12 @@ import config as cfg
 
 logger = logging.getLogger(__name__)
 
+STEAM_CDN_URLS = {
+    "Cover": "https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900_2x.jpg",
+    "Banner": "https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg",
+}
+
+
 def setup_logging(verbose=True):
     level = logging.DEBUG if verbose else logging.WARNING
     logging.basicConfig(
@@ -16,6 +22,7 @@ def setup_logging(verbose=True):
         format=cfg.LOG_FORMAT,
         handlers=[logging.StreamHandler(sys.stdout)]
     )
+
 
 def get_api_key():
     if os.path.isfile(cfg.API_KEY_FILE):
@@ -25,6 +32,7 @@ def get_api_key():
             return {'Authorization': 'Bearer ' + key}
     logger.warning("API key file not found: %s", cfg.API_KEY_FILE)
     return None
+
 
 def set_api_key(api):
     auth = {'Authorization': 'Bearer ' + api}
@@ -37,65 +45,134 @@ def set_api_key(api):
     logger.error("Invalid API key")
     return False
 
+
 def search_game(game, auth):
     logger.debug("Searching for game: %s", game)
     res = requests.get('https://www.steamgriddb.com/api/v2/search/autocomplete/' + game, headers=auth).json()
-    if len(res.get("data", [])) == 0:
+    if not res.get("data"):
         logger.debug("No results found for game: %s", game)
         return None
-    gameid = res["data"][0]["id"]
-    logger.debug("Found game ID %d for: %s", gameid, game)
-    return gameid
+    return res["data"][0]
 
-def download_asset(slug, auth, asset_type, dim, path, verbose=True):
+
+def _get_steam_app_id(game_id, auth):
+    res = requests.get(
+        f'https://www.steamgriddb.com/api/v2/games/id/{game_id}?platformdata=steam',
+        headers=auth
+    ).json()
+    platforms = res.get("data", {}).get("external_platform_data", {})
+    steam = platforms.get("steam")
+    if steam:
+        return int(steam[0].get("id"))
+
+
+def _get_steam_cdn_url(steam_app_id, asset_type):
+    template = STEAM_CDN_URLS.get(asset_type)
+    if not template:
+        return None
+    return template.format(app_id=steam_app_id)
+
+
+def _download_steam_official(steam_app_id, asset_type, filepath):
+    url = _get_steam_cdn_url(steam_app_id, asset_type)
+    if not url:
+        return False
+    logger.debug("Downloading Steam official %s from %s", asset_type, url)
+    r = requests.get(url)
+    if r.status_code != 200:
+        logger.warning("Steam CDN returned status %d for %s (app ID %d)", r.status_code, asset_type, steam_app_id)
+        return False
+    with open(filepath, 'wb') as f:
+        f.write(r.content)
+    return True
+
+
+def _log_download_result(game_name, game_id, steam_app_id, asset_type, source, filepath):
+    if steam_app_id:
+        logger.info(
+            'Game: "%s" (SGDB ID: %d, Steam ID: %d) - using Steam %s %s -> %s',
+            game_name, game_id, steam_app_id, source, asset_type, filepath
+        )
+    else:
+        logger.info(
+            'Game: "%s" (SGDB ID: %d) - using SGDB top %s -> %s',
+            game_name, game_id, asset_type, filepath
+        )
+
+
+def download_asset(slug, auth, asset_type, dim, path, official_only=False, verbose=True):
     if not os.path.isdir(path):
         os.makedirs(path, exist_ok=True)
         logger.debug("Created directory: %s", path)
-    
+
     filename = slug + '.jpg'
     filepath = os.path.join(path, filename)
     if os.path.isfile(filepath):
         logger.debug("%s already exists for %s, skipping", asset_type, slug)
         return False
-    
+
     logger.info("Searching for %s: %s", asset_type, slug)
-    gameid = search_game(slug, auth)
-    if not gameid:
+    game_info = search_game(slug, auth)
+    if not game_info:
         logger.warning("Could not find %s for %s", asset_type, slug)
         return False
-    
-    logger.debug("Fetching %s grid data for game ID %d", asset_type, gameid)
+
+    game_id = game_info["id"]
+    game_name = game_info.get("name", slug)
+
+    if official_only:
+        steam_app_id = _get_steam_app_id(game_id, auth)
+        if steam_app_id:
+            if _download_steam_official(steam_app_id, asset_type, filepath):
+                _log_download_result(game_name, game_id, steam_app_id, asset_type, "official", filepath)
+                return True
+            logger.warning(
+                'Steam CDN failed for "%s" (app %d), falling back to SGDB',
+                game_name, steam_app_id
+            )
+        else:
+            logger.info(
+                'Game: "%s" (SGDB ID: %d, no Steam ID) - no Steam official available, using SGDB top %s',
+                game_name, game_id, asset_type
+            )
+
+    logger.debug("Fetching %s grid data for game ID %d", asset_type, game_id)
     grids = requests.get(
-        'https://www.steamgriddb.com/api/v2/grids/game/' + str(gameid) + '?dimensions=' + dim,
+        'https://www.steamgriddb.com/api/v2/grids/game/' + str(game_id) + '?dimensions=' + dim,
         headers=auth
     ).json()
-    
+
     try:
         url = grids["data"][0]["url"]
     except (KeyError, IndexError):
         logger.warning("No %s found for %s", asset_type, slug)
         return False
-    
+
     logger.debug("Downloading %s from %s", asset_type, url)
     r = requests.get(url)
     with open(filepath, 'wb') as f:
         f.write(r.content)
-    
-    logger.info("Downloaded %s for %s to %s", asset_type, slug, filepath)
+
+    _log_download_result(game_name, game_id, None, asset_type, "SGDB", filepath)
     return True
 
+
 def download_cover(slug, auth, verbose=True):
-    return download_asset(slug, auth, "Cover", cfg.COVER_DIM, cfg.COVER_PATH, verbose)
+    return download_asset(slug, auth, "Cover", cfg.COVER_DIM, cfg.COVER_PATH,
+                          official_only=cfg.USE_STEAM_OFFICIAL_ART, verbose=verbose)
+
 
 def download_banner(slug, auth, verbose=True):
-    return download_asset(slug, auth, "Banner", cfg.BANNER_DIM, cfg.BANNER_PATH, verbose)
+    return download_asset(slug, auth, "Banner", cfg.BANNER_DIM, cfg.BANNER_PATH,
+                          official_only=cfg.USE_STEAM_OFFICIAL_ART, verbose=verbose)
+
 
 def fetch_all_missing(dbpath, asset_type, verbose=True):
     auth = get_api_key()
     if not auth:
         logger.error("No SteamGridDB API key found in %s", cfg.API_KEY_FILE)
         return 0
-    
+
     if asset_type == "covers":
         download_func = download_cover
     elif asset_type == "banners":
@@ -103,21 +180,60 @@ def fetch_all_missing(dbpath, asset_type, verbose=True):
     else:
         logger.error("Unknown asset type: %s", asset_type)
         return 0
-    
+
     logger.info("Scanning database for games missing %s: %s", asset_type, dbpath)
     conn = sqlite3.connect(dbpath)
     c = conn.execute('SELECT slug FROM games')
     games = c.fetchall()
     conn.close()
-    
+
     logger.info("Found %d games in database", len(games))
     count = 0
     for entry in games:
         if download_func(entry[0], auth, verbose):
             count += 1
-    
+
     logger.info("Downloaded %d new %s", count, asset_type)
     return count
+
+
+def run_test():
+    setup_logging(verbose=True)
+
+    auth = get_api_key()
+    if not auth:
+        logger.error("No API key found, cannot run test")
+        return
+
+    import tempfile
+    slug = "bioshock-2-remastered"
+    test_game = "BioShock 2 Remastered"
+
+    logger.info("=== Starting test for: %s ===", test_game)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        official_dir = os.path.join(tmpdir, "official")
+        sgdb_dir = os.path.join(tmpdir, "sgdb")
+
+        for label, official_only, out_dir in [("Steam official", True, official_dir),
+                                               ("SGDB top result", False, sgdb_dir)]:
+            logger.info("--- Testing %s ---", label)
+            for asset_type, dim, asset_dir in [("Cover", cfg.COVER_DIM, "coverart"),
+                                               ("Banner", cfg.BANNER_DIM, "banners")]:
+                dest = os.path.join(out_dir, asset_dir)
+                result = download_asset(
+                    slug, auth, asset_type, dim, dest,
+                    official_only=official_only, verbose=True
+                )
+                filepath = os.path.join(dest, slug + ".jpg")
+                if result and os.path.isfile(filepath):
+                    size = os.path.getsize(filepath)
+                    print("  %s %s: OK (%d bytes)" % (label, asset_type, size))
+                else:
+                    print("  %s %s: FAILED" % (label, asset_type))
+
+    logger.info("=== Test complete ===")
+
 
 def main():
     parser = argparse.ArgumentParser(description='Download cover art and banners from SteamGridDB.')
@@ -127,12 +243,17 @@ def main():
     parser.add_argument('--covers', action='store_true', help='Download covers only')
     parser.add_argument('--banners', action='store_true', help='Download banners only')
     parser.add_argument('-q', '--quiet', action='store_true', help='Suppress verbose output')
-    
+    parser.add_argument('--test', action='store_true', help='Run test for BioShock 2 Remastered')
+
     args = parser.parse_args()
-    
+
     verbose = not args.quiet
     setup_logging(verbose)
-    
+
+    if args.test:
+        run_test()
+        return
+
     if args.covers:
         count = fetch_all_missing(args.lutris_database, "covers", verbose)
         print("\nDownloaded {} new cover(s)".format(count))
@@ -145,6 +266,7 @@ def main():
         print("\nDownloading banners...")
         count_banners = fetch_all_missing(args.lutris_database, "banners", verbose)
         print("\nDownloaded {} new cover(s) and {} new banner(s)".format(count_covers, count_banners))
+
 
 if __name__ == '__main__':
     main()
