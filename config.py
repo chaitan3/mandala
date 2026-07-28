@@ -7,7 +7,7 @@ LUTRIS_GAME_DIR = os.path.join(os.path.expanduser('~'), 'games')
 
 FETCH_COVER_ART = True
 FETCH_BANNER_ART = True
-DEFAULT_CATEGORY = "Want to Play"
+DEFAULT_CATEGORY = "AAA"
 
 API_KEY_FILE = "apikey.txt"
 COVER_DIM = "600x900"
