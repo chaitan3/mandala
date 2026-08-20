@@ -9,9 +9,9 @@ import config as cfg
 
 logger = logging.getLogger(__name__)
 
-STEAM_CDN_URLS = {
-    "Cover": "https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900_2x.jpg",
-    "Banner": "https://shared.steamstatic.com/store_item_assets/steam/apps/{app_id}/header_2x.jpg",
+STEAM_CDN_FILES = {
+    "Cover": ["library_600x900_2x.jpg"],
+    "Banner": ["header_2x.jpg", "header.jpg"],
 }
 
 
@@ -66,25 +66,45 @@ def _get_steam_app_id(game_id, auth):
         return int(steam[0].get("id"))
 
 
-def _get_steam_cdn_url(steam_app_id, asset_type):
-    template = STEAM_CDN_URLS.get(asset_type)
-    if not template:
+def _get_steam_cdn_base(steam_app_id):
+    url = f'https://store.steampowered.com/api/appdetails?appids={steam_app_id}'
+    logger.debug("Fetching Steam app details for app ID %d", steam_app_id)
+    r = requests.get(url)
+    if r.status_code != 200:
+        logger.warning("Steam store API returned %d for app ID %d", r.status_code, steam_app_id)
         return None
-    return template.format(app_id=steam_app_id)
+    data = r.json()
+    app_data = data.get(str(steam_app_id), {}).get("data")
+    if not app_data:
+        logger.warning("No app data for Steam app ID %d", steam_app_id)
+        return None
+    header_image = app_data.get("header_image")
+    if not header_image:
+        logger.warning("No header_image for Steam app ID %d", steam_app_id)
+        return None
+    base = header_image.rsplit("/", 1)[0] + "/"
+    logger.debug("Resolved Steam CDN base: %s", base)
+    return base
 
 
 def _download_steam_official(steam_app_id, asset_type, filepath):
-    url = _get_steam_cdn_url(steam_app_id, asset_type)
-    if not url:
+    filenames = STEAM_CDN_FILES.get(asset_type)
+    if not filenames:
         return False
-    logger.debug("Downloading Steam official %s from %s", asset_type, url)
-    r = requests.get(url)
-    if r.status_code != 200:
-        logger.warning("Steam CDN returned status %d for %s (app ID %d)", r.status_code, asset_type, steam_app_id)
+    base = _get_steam_cdn_base(steam_app_id)
+    if not base:
         return False
-    with open(filepath, 'wb') as f:
-        f.write(r.content)
-    return True
+    for filename in filenames:
+        url = base + filename
+        logger.debug("Trying Steam official %s from %s", asset_type, url)
+        r = requests.get(url)
+        if r.status_code == 200:
+            with open(filepath, 'wb') as f:
+                f.write(r.content)
+            return True
+        logger.debug("Steam CDN returned %d for %s", r.status_code, url)
+    logger.warning("Steam CDN failed for %s (app ID %d) - all sources exhausted", asset_type, steam_app_id)
+    return False
 
 
 def _log_download_result(game_name, game_id, steam_app_id, asset_type, source, filepath):
