@@ -149,6 +149,72 @@ def asset(asset_type, slug):
     return send_from_directory("static", f"placeholder_{fallback}.svg")
 
 
+@app.route("/manifest.json")
+def manifest():
+    return jsonify({
+        "name": "Lutris Library",
+        "short_name": "Lutris",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#10141c",
+        "theme_color": "#10141c",
+        "icons": [
+            {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"},
+        ],
+    })
+
+
+@app.route("/sw.js")
+def service_worker():
+    return app.response_class(
+        SW_JS, mimetype="application/javascript"
+    )
+
+
+SW_JS = r"""
+const CACHE = 'lutris-library-v1';
+const CORE = ['/', '/manifest.json'];
+
+self.addEventListener('install', e => {
+    e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', e => {
+    e.waitUntil(caches.keys().then(keys => Promise.all(
+        keys.filter(k => k !== CACHE).map(k => caches.delete(k))
+    )).then(() => self.clients.claim()));
+});
+
+self.addEventListener('fetch', e => {
+    const req = e.request;
+    if (req.method !== 'GET') return;
+
+    // API and asset requests: network-first with cache fallback
+    if (req.url.includes('/api/') || req.url.includes('/assets/')) {
+        e.respondWith(
+            fetch(req).then(res => {
+                const copy = res.clone();
+                caches.open(CACHE).then(c => c.put(req, copy));
+                return res;
+            }).catch(() => caches.match(req).then(m => m || Response.error()))
+        );
+        return;
+    }
+
+    // App shell: cache-first, then network
+    e.respondWith(
+        caches.match(req).then(cached => cached ||
+            fetch(req).then(res => {
+                const copy = res.clone();
+                caches.open(CACHE).then(c => c.put(req, copy));
+                return res;
+            }))
+    );
+});
+"""
+
+
 @app.route("/")
 def index():
     return render_template_string(INDEX_HTML)
@@ -158,6 +224,15 @@ INDEX_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10141c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Lutris">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="icon" href="/static/icon-192.png">
 <title>Lutris Library</title>
 <style>
 :root {
@@ -179,21 +254,27 @@ header {
     display: flex; align-items: center; gap: 16px; padding: 12px 20px;
     background: var(--panel); border-bottom: 1px solid var(--border);
 }
-header h1 { font-size: 20px; margin: 0; }
+header h1 { font-size: 20px; margin: 0; white-space: nowrap; }
+#menu-btn, #detail-close {
+    display: none; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; width: 40px; height: 40px;
+    font-size: 20px; cursor: pointer; align-items: center; justify-content: center;
+    flex-shrink: 0;
+}
 #search {
     flex: 1; max-width: 420px; padding: 9px 14px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--panel2); color: var(--text);
     font-size: 14px; outline: none;
 }
 #search:focus { border-color: var(--accent); }
-.toggle { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.toggle { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
 .toggle button {
     background: var(--panel2); color: var(--text); border: none; padding: 9px 16px;
     cursor: pointer; font-size: 13px;
 }
 .toggle button.active { background: var(--accent); }
 main { flex: 1; display: flex; overflow: hidden; }
-aside {
+aside#sidebar {
     width: 210px; background: var(--panel); border-right: 1px solid var(--border);
     padding: 14px; overflow-y: auto; flex-shrink: 0;
 }
@@ -235,6 +316,7 @@ aside li button.active { background: var(--accent); color: #fff; }
     width: 280px; background: var(--panel); border-left: 1px solid var(--border);
     padding: 20px; overflow-y: auto; flex-shrink: 0;
 }
+#detail .detail-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 #detail .thumb {
     width: 100%; aspect-ratio: 2/3; object-fit: cover; border-radius: 8px; margin-bottom: 14px;
 }
@@ -243,15 +325,33 @@ aside li button.active { background: var(--accent); color: #fff; }
 #detail .row { display: flex; justify-content: space-between; padding: 9px 0; border-top: 1px solid var(--border); font-size: 14px; }
 #detail .row .k { color: var(--muted); }
 #empty { text-align: center; color: var(--muted); padding: 60px 0; grid-column: 1 / -1; }
-#menu-mobile { display: none; }
 @media (max-width: 900px) {
-    #detail { display: none; }
-    aside { display: none; }
+    #menu-btn, #detail-close { display: flex; }
+    #detail {
+        position: fixed; top: 0; right: 0; bottom: 0; width: 85%;
+        max-width: 340px; z-index: 40; box-shadow: -8px 0 30px rgba(0,0,0,.5);
+        transform: translateX(110%); transition: transform .25s ease;
+        border-left: 1px solid var(--border);
+    }
+    #detail.open { transform: translateX(0); }
+    aside#sidebar {
+        position: fixed; top: 0; left: 0; bottom: 0; width: 82%;
+        max-width: 300px; z-index: 50; transition: transform .25s ease;
+        box-shadow: 8px 0 30px rgba(0,0,0,.5);
+        transform: translateX(-110%);
+    }
+    aside#sidebar.open { transform: translateX(0); }
+    #overlay {
+        position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 30;
+        opacity: 0; pointer-events: none; transition: opacity .2s;
+    }
+    #overlay.show { opacity: 1; pointer-events: auto; }
 }
 </style>
 </head>
 <body>
 <header>
+    <button id="menu-btn" aria-label="Open categories">☰</button>
     <h1>🎮 Lutris Library</h1>
     <input id="search" type="text" placeholder="Search games...">
     <div class="toggle" id="viewToggle">
@@ -260,6 +360,7 @@ aside li button.active { background: var(--accent); color: #fff; }
     </div>
 </header>
 <main>
+    <div id="overlay"></div>
     <aside id="sidebar">
         <h2>Categories</h2>
         <ul id="catList"></ul>
@@ -268,6 +369,10 @@ aside li button.active { background: var(--accent); color: #fff; }
         <div id="grid" class="grid"></div>
     </div>
     <div id="detail">
+        <div class="detail-header">
+            <h2 style="margin:0;font-size:16px">Game details</h2>
+            <button id="detail-close" aria-label="Close details">✕</button>
+        </div>
         <p class="row" style="color:var(--muted)">Select a game to see details</p>
     </div>
 </main>
@@ -275,8 +380,31 @@ aside li button.active { background: var(--accent); color: #fff; }
 const grid = document.getElementById('grid');
 const detail = document.getElementById('detail');
 const content = document.getElementById('content');
+const sidebar = document.getElementById('sidebar');
+const overlay = document.getElementById('overlay');
 let state = { view: 'cover', category: 'all', q: '' };
 let games = [];
+const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
+
+function openSidebar() {
+    sidebar.classList.add('open');
+    overlay.classList.add('show');
+}
+function closeSidebar() {
+    sidebar.classList.remove('open');
+    overlay.classList.remove('show');
+}
+function openDetail() {
+    detail.classList.add('open');
+    overlay.classList.add('show');
+}
+function closeDetail() {
+    detail.classList.remove('open');
+    overlay.classList.remove('show');
+}
+document.getElementById('menu-btn').addEventListener('click', () => sidebar.classList.contains('open') ? closeSidebar() : openSidebar());
+document.getElementById('detail-close').addEventListener('click', closeDetail);
+overlay.addEventListener('click', () => { closeSidebar(); closeDetail(); });
 
 function assetUrl(slug, view) {
     return view === 'cover' ? `/assets/cover/${slug}` : `/assets/banner/${slug}`;
@@ -300,6 +428,7 @@ async function loadCategories() {
         list.querySelectorAll('button').forEach(x => x.classList.remove('active'));
         b.classList.add('active');
         loadGames();
+        closeSidebar();
     }));
 }
 
@@ -334,12 +463,17 @@ function selectGame(i, card) {
     if (card) card.classList.add('active');
     const g = games[i];
     detail.innerHTML = `
+        <div class="detail-header">
+            <h2 style="margin:0;font-size:16px">${esc(g.name)}</h2>
+            <button id="detail-close" aria-label="Close details">✕</button>
+        </div>
         <img class="thumb" src="${assetUrl(g.slug, 'cover')}" alt="${esc(g.name)}">
-        <h2>${esc(g.name)}</h2>
         <div class="year">${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
         <div class="row"><span class="k">Last played</span><span>${g.lastplayed || 'Never'}</span></div>
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
         <div class="row"><span class="k">Runner</span><span>${esc(g.runner || '-')}</span></div>`;
+    document.getElementById('detail-close').addEventListener('click', closeDetail);
+    if (isMobile()) openDetail();
 }
 
 function esc(s) {
@@ -377,6 +511,10 @@ function move(from, to) {
 
 loadCategories();
 loadGames();
+
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js'));
+}
 </script>
 </body>
 </html>
