@@ -173,7 +173,7 @@ def service_worker():
 
 
 SW_JS = r"""
-const CACHE = 'lutris-library-v1';
+const CACHE = 'lutris-library-v2';
 const CORE = ['/', '/manifest.json'];
 
 self.addEventListener('install', e => {
@@ -198,6 +198,19 @@ self.addEventListener('fetch', e => {
                 caches.open(CACHE).then(c => c.put(req, copy));
                 return res;
             }).catch(() => caches.match(req).then(m => m || Response.error()))
+        );
+        return;
+    }
+
+    // Navigation (page load): network-first with cache fallback,
+    // so the latest HTML is always shown when online.
+    if (req.mode === 'navigate') {
+        e.respondWith(
+            fetch(req).then(res => {
+                const copy = res.clone();
+                caches.open(CACHE).then(c => c.put(req, copy));
+                return res;
+            }).catch(() => caches.match(req).then(m => m || caches.match('/')))
         );
         return;
     }
@@ -326,6 +339,20 @@ aside li button.active { background: var(--accent); color: #fff; }
 #detail .row .k { color: var(--muted); }
 #empty { text-align: center; color: var(--muted); padding: 60px 0; grid-column: 1 / -1; }
 @media (max-width: 900px) {
+    html, body { overflow-x: hidden; }
+    header {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-areas: "menu title toggle" "search search search";
+        gap: 10px; align-items: center; padding: 10px 12px;
+    }
+    header h1 {
+        grid-area: title; font-size: 17px; margin: 0;
+        min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #menu-btn { grid-area: menu; }
+    .toggle { grid-area: toggle; }
+    #search { grid-area: search; width: 100%; max-width: none; }
     #menu-btn, #detail-close { display: flex; }
     #detail {
         position: fixed; top: 0; right: 0; bottom: 0; width: 85%;

@@ -1,4 +1,5 @@
 #!/bin/bash
-DIR=$(dirname $0)
-source $DIR/env/bin/activate
-python3 $DIR/app.py
+DIR=$(dirname `realpath $0`)
+echo $DIR
+pkill -f app.py
+nohup $DIR/env/bin/python3 $DIR/app.py >$DIR/daemon.log 2>&1 &
