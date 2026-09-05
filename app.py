@@ -2,12 +2,22 @@
 
 import os
 import argparse
+import logging
 import sqlite3
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory, render_template_string, abort
 
 import config as cfg
+import batch_add
+
+logger = logging.getLogger(__name__)
+
+
+def games_root():
+    """Directory that relative exe paths are resolved against (mirrors batch_add)."""
+    return Path(cfg.GAMES_LIST).parents[0]
+
 
 app = Flask(__name__)
 
@@ -49,7 +59,9 @@ def _parse_lastplayed(raw):
     if ts <= 0:
         return None
     from datetime import datetime
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    dt = datetime.fromtimestamp(ts)
+    # e.g. "May 12, 2026" (no leading zero on the day)
+    return f"{dt.strftime('%b')} {dt.day}, {dt.year}"
 
 
 def column_exists(conn, table, column):
@@ -78,7 +90,7 @@ def get_games(conn, name_filter=None, category=None, hidden=False):
         params.append(category)
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
-    sql = ("SELECT g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform, g.runner "
+    sql = ("SELECT g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform "
            "FROM games g {join}{where} ORDER BY g.name COLLATE NOCASE").format(
         join=join, where=where_sql)
 
@@ -106,12 +118,139 @@ def api_games():
             "slug": g["slug"],
             "name": g["name"],
             "playtime": _parse_playtime(g["playtime"]),
+            "playtimeRaw": g["playtime"],
             "lastplayed": _parse_lastplayed(g["lastplayed"]),
+            "lastplayedRaw": g["lastplayed"],
             "year": g["year"],
             "platform": g["platform"],
-            "runner": g["runner"],
         })
     return jsonify(result)
+
+
+@app.route("/api/games/<slug>", methods=["POST"])
+def api_update_game(slug):
+    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+        return jsonify({"error": "Lutris database not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    lastplayed = data.get("lastplayed")
+    playtime = data.get("playtime")
+
+    # Validate inputs
+    if lastplayed is not None:
+        try:
+            lastplayed = int(lastplayed)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid lastplayed value"}), 400
+    if playtime is not None:
+        try:
+            playtime = float(playtime)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid playtime value"}), 400
+        if playtime < 0:
+            return jsonify({"error": "playtime cannot be negative"}), 400
+
+    conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT id FROM games WHERE slug = ?", (slug,)).fetchone()
+        if row is None:
+            conn.close()
+            return jsonify({"error": "Game not found"}), 404
+
+        sets = []
+        params = []
+        if lastplayed is not None:
+            sets.append("lastplayed = ?")
+            params.append(lastplayed)
+        if playtime is not None:
+            sets.append("playtime = ?")
+            params.append(playtime)
+        if not sets:
+            conn.close()
+            return jsonify({"error": "No fields to update"}), 400
+
+        params.append(slug)
+        conn.execute("UPDATE games SET " + ", ".join(sets) + " WHERE slug = ?", params)
+        conn.commit()
+    finally:
+        conn.close()
+
+    return jsonify({"ok": True})
+
+
+@app.route("/api/games/add", methods=["POST"])
+def api_add_game():
+    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+        return jsonify({"error": "Lutris database not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    exe_rel = (data.get("exe") or "").strip()
+    category = (data.get("category") or "").strip() or cfg.DEFAULT_CATEGORY
+
+    if not name:
+        return jsonify({"error": "Name is required"}), 400
+    if not exe_rel:
+        return jsonify({"error": "Executable path is required"}), 400
+
+    root = games_root()
+    # Resolve the relative exe path against the games root directory
+    exe = os.path.join(str(root), exe_rel)
+
+    conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+    cur = conn.cursor()
+    try:
+        slug, added = batch_add.add_game(
+            conn, cur, game_name=name, exe=exe, category=category,
+            yml_dir=cfg.LUTRIS_YML_DIR,
+        )
+    except Exception as exc:  # noqa: BLE001
+        conn.close()
+        logger.exception("Failed to add game")
+        return jsonify({"error": str(exc)}), 500
+    conn.close()
+
+    if not added:
+        return jsonify({"error": f"A game with slug '{slug}' already exists"}), 409
+
+    return jsonify({"ok": True, "slug": slug, "name": name, "exe": exe_rel})
+
+
+@app.route("/api/paths")
+def api_paths():
+    """Autocomplete relative paths under the games root directory.
+
+    Only directories and *.exe files are suggested.
+    """
+    q = request.args.get("q", "").strip()
+    root = games_root()
+    base, sep, partial = q.rpartition("/")
+    search_dir = root if not base else root / base
+    partial = partial or ""
+    results = []
+
+    if search_dir.is_dir():
+        try:
+            with os.scandir(search_dir) as it:
+                for entry in it:
+                    if entry.name.startswith("."):
+                        continue
+                    if partial and not entry.name.startswith(partial):
+                        continue
+                    rel = (Path(base) / entry.name).as_posix() if base else entry.name
+                    if entry.is_dir():
+                        results.append(rel + "/")
+                    elif entry.name.lower().endswith(".exe"):
+                        results.append(rel)
+        except PermissionError:
+            pass
+        except OSError:
+            pass
+
+    # Directories first, then files, case-insensitive
+    results.sort(key=lambda r: (not r.endswith("/"), r.lower()))
+    return jsonify(results[:50])
 
 
 @app.route("/api/categories")
@@ -286,6 +425,13 @@ header h1 { font-size: 20px; margin: 0; white-space: nowrap; }
     cursor: pointer; font-size: 13px;
 }
 .toggle button.active { background: var(--accent); }
+#add-btn {
+    display: flex; align-items: center; gap: 6px;
+    background: var(--accent); color: #fff; border: none;
+    padding: 9px 14px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    white-space: nowrap; flex-shrink: 0;
+}
+#add-btn:hover { filter: brightness(1.1); }
 main { flex: 1; display: flex; overflow: hidden; }
 aside#sidebar {
     width: 210px; background: var(--panel); border-right: 1px solid var(--border);
@@ -343,7 +489,7 @@ aside li button.active { background: var(--accent); color: #fff; }
     header {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr) auto;
-        grid-template-areas: "menu title toggle" "search search search";
+        grid-template-areas: "menu title toggle" "search search add";
         gap: 10px; align-items: center; padding: 10px 12px;
     }
     header h1 {
@@ -352,6 +498,7 @@ aside li button.active { background: var(--accent); color: #fff; }
     }
     #menu-btn { grid-area: menu; }
     .toggle { grid-area: toggle; }
+    #add-btn { grid-area: add; }
     #search { grid-area: search; width: 100%; max-width: none; }
     #menu-btn, #detail-close { display: flex; }
     #detail {
@@ -374,6 +521,51 @@ aside li button.active { background: var(--accent); color: #fff; }
     }
     #overlay.show { opacity: 1; pointer-events: auto; }
 }
+#edit-btn {
+    margin-top: 16px; width: 100%; padding: 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+    font-size: 14px; cursor: pointer;
+}
+#edit-btn:hover { border-color: var(--accent); }
+.modal {
+    display: none; position: fixed; inset: 0; z-index: 100;
+    background: rgba(0,0,0,.6); align-items: center; justify-content: center; padding: 16px;
+}
+.modal.show { display: flex; }
+.modal-content {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px; width: 100%; max-width: 480px; box-shadow: 0 10px 40px rgba(0,0,0,.5);
+}
+.modal-content h2 { margin: 0 0 16px; font-size: 18px; }
+.modal-content label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+.modal-content input[type="datetime-local"],
+.modal-content input[type="number"],
+.modal-content input[type="text"],
+.modal-content select {
+    width: 100%; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel2); color: var(--text); font-size: 15px; box-sizing: border-box;
+}
+.modal-content select { cursor: pointer; }
+.playtime-row { display: flex; align-items: center; gap: 8px; }
+.playtime-row input { flex: 1; }
+.playtime-row span { color: var(--muted); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.btn { padding: 9px 16px; border-radius: 8px; border: none; font-size: 14px; cursor: pointer; }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+.btn:hover { filter: brightness(1.1); }
+.autocomplete { position: relative; }
+.autocomplete-list {
+    display: none; position: absolute; top: 100%; left: 0; right: 0; z-index: 10;
+    max-height: 220px; overflow-y: auto; background: var(--panel2);
+    border: 1px solid var(--border); border-radius: 8px; margin-top: 4px;
+}
+.autocomplete-list.show { display: block; }
+.autocomplete-list div {
+    padding: 8px 12px; cursor: pointer; font-size: 13px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+}
+.autocomplete-list div:hover, .autocomplete-list div.active { background: var(--accent); color: #fff; }
 </style>
 </head>
 <body>
@@ -381,6 +573,7 @@ aside li button.active { background: var(--accent); color: #fff; }
     <button id="menu-btn" aria-label="Open categories">☰</button>
     <h1>🎮 Lutris Library</h1>
     <input id="search" type="text" placeholder="Search games...">
+    <button id="add-btn">＋ Add</button>
     <div class="toggle" id="viewToggle">
         <button data-view="cover" class="active">Cover</button>
         <button data-view="banner">Banner</button>
@@ -403,6 +596,42 @@ aside li button.active { background: var(--accent); color: #fff; }
         <p class="row" style="color:var(--muted)">Select a game to see details</p>
     </div>
 </main>
+<div id="editModal" class="modal">
+    <div class="modal-content">
+        <h2 id="editTitle">Edit Game</h2>
+        <label for="editLastplayed">Last played</label>
+        <input type="datetime-local" id="editLastplayed">
+        <label for="editHours">Playtime</label>
+        <div class="playtime-row">
+            <input type="number" id="editHours" min="0" step="1" placeholder="Hours">
+            <span>h</span>
+            <input type="number" id="editMins" min="0" max="59" step="1" placeholder="Min">
+            <span>m</span>
+        </div>
+        <div class="modal-actions">
+            <button id="editCancel" class="btn secondary">Cancel</button>
+            <button id="editSave" class="btn primary">Save</button>
+        </div>
+    </div>
+</div>
+<div id="addModal" class="modal">
+    <div class="modal-content">
+        <h2 id="addTitle">Add Game</h2>
+        <label for="addName">Name</label>
+        <input type="text" id="addName" placeholder="Game name">
+        <label for="addExe">Executable path (relative)</label>
+        <div class="autocomplete">
+            <input type="text" id="addExe" placeholder="e.g. AAA/Game/game.exe" autocomplete="off">
+            <div id="addExeList" class="autocomplete-list"></div>
+        </div>
+        <label for="addCategory">Category</label>
+        <select id="addCategory"></select>
+        <div class="modal-actions">
+            <button id="addCancel" class="btn secondary">Cancel</button>
+            <button id="addSave" class="btn primary">Add</button>
+        </div>
+    </div>
+</div>
 <script>
 const grid = document.getElementById('grid');
 const detail = document.getElementById('detail');
@@ -411,6 +640,7 @@ const sidebar = document.getElementById('sidebar');
 const overlay = document.getElementById('overlay');
 let state = { view: 'cover', category: 'all', q: '' };
 let games = [];
+let currentGame = null;
 const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
 
 function openSidebar() {
@@ -489,6 +719,7 @@ function selectGame(i, card) {
     document.querySelectorAll('.card').forEach(c => c.classList.remove('active'));
     if (card) card.classList.add('active');
     const g = games[i];
+    currentGame = g;
     detail.innerHTML = `
         <div class="detail-header">
             <h2 style="margin:0;font-size:16px">${esc(g.name)}</h2>
@@ -498,8 +729,9 @@ function selectGame(i, card) {
         <div class="year">${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
         <div class="row"><span class="k">Last played</span><span>${g.lastplayed || 'Never'}</span></div>
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
-        <div class="row"><span class="k">Runner</span><span>${esc(g.runner || '-')}</span></div>`;
+        <button id="edit-btn">✏️ Edit</button>`;
     document.getElementById('detail-close').addEventListener('click', closeDetail);
+    document.getElementById('edit-btn').addEventListener('click', openEditModal);
     if (isMobile()) openDetail();
 }
 
@@ -507,6 +739,213 @@ function esc(s) {
     if (s == null) return '';
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+
+// --- Edit modal ---
+const editModal = document.getElementById('editModal');
+const editLastplayed = document.getElementById('editLastplayed');
+const editHours = document.getElementById('editHours');
+const editMins = document.getElementById('editMins');
+
+function toLocalInput(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function openEditModal() {
+    if (!currentGame) return;
+    document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name;
+    editLastplayed.value = toLocalInput(currentGame.lastplayedRaw);
+    const totalMin = Math.round(Number(currentGame.playtimeRaw) || 0);
+    editHours.value = Math.floor(totalMin / 60);
+    editMins.value = totalMin % 60;
+    editModal.classList.add('show');
+}
+
+function closeEditModal() {
+    editModal.classList.remove('show');
+}
+
+editModal.addEventListener('click', e => { if (e.target === editModal) closeEditModal(); });
+document.getElementById('editCancel').addEventListener('click', closeEditModal);
+document.getElementById('editSave').addEventListener('click', async () => {
+    if (!currentGame) return;
+    const lastplayed = editLastplayed.value ? Math.floor(new Date(editLastplayed.value).getTime() / 1000) : 0;
+    const hours = parseInt(editHours.value, 10) || 0;
+    const mins = parseInt(editMins.value, 10) || 0;
+    const playtime = hours * 60 + mins;
+    const res = await fetch('/api/games/' + encodeURIComponent(currentGame.slug), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lastplayed, playtime })
+    });
+    if (res.ok) {
+        closeEditModal();
+        await loadGames();
+        // reselect the same game to refresh the panel
+        const idx = games.findIndex(g => g.slug === currentGame.slug);
+        if (idx !== -1) selectGame(idx, grid.querySelectorAll('.card')[idx]);
+    } else {
+        alert('Failed to save changes');
+    }
+});
+
+// --- Add game modal ---
+const addModal = document.getElementById('addModal');
+const addName = document.getElementById('addName');
+const addExe = document.getElementById('addExe');
+const addExeList = document.getElementById('addExeList');
+const addCategory = document.getElementById('addCategory');
+
+async function openAddModal() {
+    addName.value = '';
+    addExe.value = '';
+    addExeList.innerHTML = '';
+    addExeList.classList.remove('show');
+
+    // Populate category selector, ensuring AAA is present and selected by default
+    const res = await fetch('/api/categories');
+    const cats = await res.json();
+    const names = cats.map(c => c.name);
+    if (!names.includes('AAA')) names.unshift('AAA');
+    addCategory.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    addCategory.value = 'AAA';
+
+    addModal.classList.add('show');
+    // Don't open the exe dropdown automatically; it only appears when the
+    // executable field has keyboard focus.
+    addName.focus();
+}
+
+function closeAddModal() {
+    addModal.classList.remove('show');
+    addExeList.classList.remove('show');
+}
+
+addModal.addEventListener('click', e => { if (e.target === addModal) closeAddModal(); });
+document.getElementById('addCancel').addEventListener('click', closeAddModal);
+document.getElementById('add-btn').addEventListener('click', openAddModal);
+
+async function fetchSuggestions() {
+    const q = addExe.value.trim();
+    const res = await fetch('/api/paths?q=' + encodeURIComponent(q));
+    const paths = await res.json();
+    renderSuggestions(paths);
+}
+
+let addHighlightIndex = -1;
+
+function hideSuggestions() {
+    addExeList.innerHTML = '';
+    addExeList.classList.remove('show');
+    addHighlightIndex = -1;
+}
+
+function renderSuggestions(paths) {
+    if (!paths.length) {
+        hideSuggestions();
+        return;
+    }
+    addExeList.innerHTML = '';
+    paths.forEach((p, idx) => {
+        const div = document.createElement('div');
+        div.textContent = p;
+        div.addEventListener('click', () => {
+            addExe.value = p;
+            hideSuggestions();
+            // If a directory was chosen, list its contents for traversal
+            if (p.endsWith('/')) fetchSuggestions();
+        });
+        // Highlight the first item by default
+        if (idx === 0) div.classList.add('active');
+        addExeList.appendChild(div);
+    });
+    addHighlightIndex = 0;
+    addExeList.classList.add('show');
+}
+
+function setHighlight(index) {
+    const items = addExeList.querySelectorAll('div');
+    if (!items.length) return;
+    addHighlightIndex = (index + items.length) % items.length;
+    items.forEach((d, i) => d.classList.toggle('active', i === addHighlightIndex));
+}
+
+function highlightedSuggestion() {
+    if (addHighlightIndex < 0) return null;
+    const items = addExeList.querySelectorAll('div');
+    return items[addHighlightIndex] ? items[addHighlightIndex].textContent : null;
+}
+
+addExe.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setHighlight(addHighlightIndex + 1);
+    } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setHighlight(addHighlightIndex - 1);
+    } else if (e.key === 'Enter') {
+        // Accept the highlighted suggestion but stay in the field
+        if (addExeList.classList.contains('show')) {
+            const p = highlightedSuggestion();
+            if (p != null) {
+                e.preventDefault();
+                addExe.value = p;
+                hideSuggestions();
+                if (p.endsWith('/')) fetchSuggestions();
+            }
+        }
+    } else if (e.key === 'Tab') {
+        if (addExeList.classList.contains('show')) {
+            const p = highlightedSuggestion();
+            if (p != null) {
+                e.preventDefault();
+                addExe.value = p;
+                if (p.endsWith('/')) {
+                    // Directory: traverse into it, keep focus, expand contents
+                    fetchSuggestions();
+                } else {
+                    // File: accept it, then move to the category field
+                    hideSuggestions();
+                    addCategory.focus();
+                }
+            }
+        }
+    }
+});
+
+let addDebounce;
+addExe.addEventListener('input', () => {
+    clearTimeout(addDebounce);
+    addDebounce = setTimeout(fetchSuggestions, 200);
+});
+addExe.addEventListener('focus', fetchSuggestions);
+// hide the list when clicking outside the autocomplete
+document.addEventListener('click', e => {
+    if (!e.target.closest('.autocomplete')) addExeList.classList.remove('show');
+});
+
+document.getElementById('addSave').addEventListener('click', async () => {
+    const name = addName.value.trim();
+    const exe = addExe.value.trim();
+    const category = addCategory.value;
+    if (!name) { alert('Name is required'); return; }
+    if (!exe) { alert('Executable path is required'); return; }
+    const res = await fetch('/api/games/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, exe, category })
+    });
+    if (res.ok) {
+        closeAddModal();
+        await loadCategories();
+        await loadGames();
+    } else {
+        const err = await res.json();
+        alert(err.error || 'Failed to add game');
+    }
+});
 
 document.getElementById('viewToggle').addEventListener('click', e => {
     const btn = e.target.closest('button');
