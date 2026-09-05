@@ -7,7 +7,7 @@ import argparse
 import logging
 import threading
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import config as cfg
@@ -16,54 +16,13 @@ import cover_art
 logger = logging.getLogger(__name__)
 
 def setup_logging(verbose=True):
-    level = logging.DEBUG if verbose else logging.WARNING
+    level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
         format=cfg.LOG_FORMAT,
         handlers=[logging.StreamHandler(sys.stdout)]
     )
 
-def option_list(options):
-    """Option list type for argparse
-
-    Args:
-        options: String containing space-delimited key-value pairs in the form <name>=<value>
-    
-    Returns:
-        dictionary containing parsed options
-
-    Raises:
-        argparse.ArgumentTypeError: Argument is formatted incorrectly
-    """
-
-    pairs_raw = re.split(r"\s+", options)
-    pairs = {}
-    for pair in pairs_raw:
-        parsed = pair.split('=', maxsplit=1)
-        if len(parsed) < 2:
-            raise argparse.ArgumentTypeError("Option \"{}\" is not formatted correctly".format(pair))
-        
-        pairs.update({parsed[0]: parsed[1]})
-    
-    return(pairs)
-
-
-def directory(path):
-    """Directory type for argparse
-
-    Args:
-        path: directory path
-    
-    Returns:
-        directory path
-
-    Raises:
-        argparse.ArgumentTypeError: Argument is not a directory
-    """
-    if not os.path.isdir(path):
-        raise argparse.ArgumentTypeError("{} is not a directory".format(path))
-    else:
-        return path
 
 def get_or_create_category(conn, cur, category_name):
     cur.execute("SELECT id FROM categories WHERE name = ?", (category_name,))
@@ -211,94 +170,367 @@ def add_game(conn, cur, game_name=None, exe=None, category=cfg.DEFAULT_CATEGORY,
     return slug, True
 
 
+# --- Backfill helpers -------------------------------------------------------
+
+def ensure_extra_table(conn):
+    """Create the sidecar game_extra table if it does not already exist."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS game_extra ("
+        "  game_id INTEGER PRIMARY KEY,"
+        "  size_bytes INTEGER,"
+        "  completed_at INTEGER"
+        ")"
+    )
+
+
+def _dir_size(path):
+    """Recursively sum the size of all files under a directory."""
+    total = 0
+    for base, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(base, name))
+            except OSError:
+                pass
+    return total
+
+
+def _read_yml_exe(yml_dir, configpath):
+    """Read the absolute exe path from a game's Lutris yml config."""
+    if not configpath:
+        return None
+    yml_path = os.path.join(yml_dir, configpath + ".yml")
+    if not os.path.isfile(yml_path):
+        return None
+    try:
+        import yaml
+        with open(yml_path) as f:
+            data = yaml.safe_load(f)
+        return (data or {}).get("game", {}).get("exe")
+    except ImportError:
+        # PyYAML unavailable: fall back to a simple line-based parse.
+        try:
+            with open(yml_path) as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("exe:"):
+                        return line.split(":", 1)[1].strip().strip("'\"")
+        except OSError:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _get_exe_rel(row, yml_dir, root):
+    """Return the relative exe path (or directory) used to locate the game folder."""
+    exe = _read_yml_exe(yml_dir, row["configpath"])
+    if exe:
+        return os.path.relpath(exe, root) if os.path.isabs(exe) else exe
+
+    exe = row["executable"]
+    if exe:
+        if os.path.isabs(exe):
+            return os.path.relpath(exe, root)
+        # A bare filename: combine with the game's directory.
+        directory = row["directory"]
+        if directory and os.sep not in exe:
+            combined = os.path.join(directory, exe)
+            return os.path.relpath(combined, root) if os.path.isabs(combined) else combined
+        return exe
+
+    directory = row["directory"]
+    if directory:
+        return os.path.relpath(directory, root) if os.path.isabs(directory) else directory
+    return None
+
+
+def _root_from_exe_rel(exe_rel, root):
+    """The game's root folder is the first folder in the relative exe path."""
+    parts = Path(exe_rel).parts
+    if not parts:
+        return None
+    candidate = Path(root) / parts[0]
+    return candidate if candidate.is_dir() else None
+
+
+def compute_size_for_game(conn, row, yml_dir, root):
+    """Compute the size of a single game's root folder and store it in game_extra."""
+    exe_rel = _get_exe_rel(row, yml_dir, root)
+    if not exe_rel:
+        logger.warning("No exe path for %s (%s); skipping size", row["name"], row["slug"])
+        return False
+    root_dir = _root_from_exe_rel(exe_rel, root)
+    if root_dir is None:
+        logger.warning("Game folder not found for %s (%s): %s", row["name"], row["slug"], exe_rel)
+        return False
+    size = _dir_size(root_dir)
+    ensure_extra_table(conn)
+    conn.execute(
+        "INSERT INTO game_extra (game_id, size_bytes) VALUES (?, ?) "
+        "ON CONFLICT(game_id) DO UPDATE SET size_bytes = excluded.size_bytes",
+        (row["id"], size),
+    )
+    conn.commit()
+    logger.info("Computed size for %s (%s): %s bytes", row["name"], row["slug"], size)
+    return True
+
+
+def backfill_sizes(dbpath, yml_dir, root):
+    """Compute sizes for all games in the database that do not yet have one."""
+    if not os.path.isfile(dbpath):
+        logger.error("Cannot open database: %s", dbpath)
+        return 0
+    conn = sqlite3.connect(dbpath)
+    conn.row_factory = sqlite3.Row
+    try:
+        ensure_extra_table(conn)
+        conn.commit()
+        rows = conn.execute(
+            "SELECT id, name, slug, configpath, executable, directory FROM games"
+        ).fetchall()
+        logger.info("Found %d games to check for missing sizes", len(rows))
+        count = 0
+        for row in rows:
+            existing = conn.execute(
+                "SELECT size_bytes FROM game_extra WHERE game_id = ?", (row["id"],)
+            ).fetchone()
+            if existing is not None and existing["size_bytes"] is not None:
+                continue
+            if compute_size_for_game(conn, row, yml_dir, root):
+                count += 1
+    finally:
+        conn.close()
+    return count
+
+
+# --- Completion backfill ---------------------------------------------------
+
+_ROMAN = {
+    "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5,
+    "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10,
+}
+
+
+def _strip_parentheticals(s):
+    return re.sub(r"\([^)]*\)", " ", s)
+
+
+def _norm(s):
+    """Normalize a name for matching: lowercase, strip parens, roman->digits."""
+    s = _strip_parentheticals(s)
+
+    def _roman_repl(m):
+        val = _ROMAN.get(m.group(0).upper())
+        return str(val) if val is not None else m.group(0)
+
+    s = re.sub(r"\b(X|IX|VIII|VII|VI|V|IV|III|II|I)\b", _roman_repl, s, flags=re.IGNORECASE)
+    s = s.lower()
+    s = re.sub(r"[^0-9a-z]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _numeric_tokens(tokens):
+    return {t for t in tokens if t.isdigit()}
+
+
+def _match_game(completion_name, games, matched_ids):
+    """Find the best DB game for a completion-list entry.
+
+    Avoids base/sequel confusion: a completion name is never fuzzy-matched to a
+    game whose name is just the completion name plus a different number (e.g.
+    "Bioshock" vs "Bioshock 2", "Part 1" vs "Part 2", "Halo 2" vs "Halo 3").
+    """
+    cn = _norm(completion_name)
+    c_tokens = set(cn.split())
+    best = None
+    best_score = 0.0
+    for g in games:
+        if g["id"] in matched_ids:
+            continue
+        candidates = {_norm(g["name"]), _norm(g["slug"].replace("-", " "))}
+        for cand in candidates:
+            if not cand:
+                continue
+            if cand == cn:
+                score = 1.0
+            else:
+                g_tokens = set(cand.split())
+                if not c_tokens or not g_tokens:
+                    continue
+                # Same non-numeric words but different numbers -> different game.
+                if (_numeric_tokens(c_tokens) != _numeric_tokens(g_tokens)
+                        and c_tokens - _numeric_tokens(c_tokens)
+                        == g_tokens - _numeric_tokens(g_tokens)):
+                    continue
+                # One name is a strict subset of the other -> risky base vs sequel.
+                if c_tokens < g_tokens or g_tokens < c_tokens:
+                    continue
+                union = len(c_tokens | g_tokens)
+                if union == 0:
+                    continue
+                score = len(c_tokens & g_tokens) / union
+            if score > best_score:
+                best = g
+                best_score = score
+    return best if best_score >= 0.6 else None
+
+
+def _completion_ts(year, pos, total):
+    """Proxy completion date: spread completion events evenly across the year.
+
+    date_in_year = 365 * game_pos_in_year_list / total_games_in_year
+    """
+    base = datetime(year, 1, 1)
+    dt = base + timedelta(days=int(365 * pos / total))
+    end = datetime(year, 12, 31)
+    if dt > end:
+        dt = end
+    return int(dt.timestamp())
+
+
+def parse_completion_file(path):
+    """Parse a rough 'year: game list' document into {year: [game names]}."""
+    years = {}
+    current_year = None
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                m = re.match(r"^(\d{4})\s*:\s*$", line)
+                if m:
+                    current_year = int(m.group(1))
+                    years.setdefault(current_year, [])
+                    continue
+                if current_year is not None:
+                    years[current_year].append(line)
+    except OSError as exc:
+        logger.error("Cannot read completion list %s: %s", path, exc)
+        return {}
+    return years
+
+
+def backfill_completions(dbpath, completion_path):
+    """Populate completed_at for games listed in the completion document."""
+    years = parse_completion_file(completion_path)
+    if not years:
+        logger.warning("No completion data found in %s", completion_path)
+        return 0
+
+    if not os.path.isfile(dbpath):
+        logger.error("Cannot open database: %s", dbpath)
+        return 0
+
+    conn = sqlite3.connect(dbpath)
+    conn.row_factory = sqlite3.Row
+    try:
+        ensure_extra_table(conn)
+        conn.commit()
+        games = conn.execute("SELECT id, name, slug FROM games").fetchall()
+        matched_ids = set()
+        count = 0
+        unmatched = []
+        for year in sorted(years):
+            names = years[year]
+            total = len(names)
+            for pos, name in enumerate(names, start=1):
+                game = _match_game(name, games, matched_ids)
+                if game is None:
+                    logger.debug("No game in the database matches '%s' (%d)", name, year)
+                    unmatched.append((year, name))
+                    continue
+                matched_ids.add(game["id"])
+                existing = conn.execute(
+                    "SELECT completed_at FROM game_extra WHERE game_id = ?", (game["id"],)
+                ).fetchone()
+                if existing is not None and existing["completed_at"] is not None:
+                    logger.debug("Skipping '%s' (%s): already completed", name, game["name"])
+                    continue
+                completed_at = _completion_ts(year, pos, total)
+                conn.execute(
+                    "INSERT INTO game_extra (game_id, completed_at) VALUES (?, ?) "
+                    "ON CONFLICT(game_id) DO UPDATE SET completed_at = excluded.completed_at",
+                    (game["id"], completed_at),
+                )
+                conn.commit()
+                count += 1
+                logger.info("Marked '%s' (%s) completed %s", name, game["name"],
+                            datetime.fromtimestamp(completed_at).strftime("%Y-%m-%d"))
+
+        if unmatched:
+            summary = "; ".join(f"{name} ({year})" for year, name in unmatched)
+            logger.warning("Could not match %d completion entry(ies): %s",
+                           len(unmatched), summary)
+        return count
+    finally:
+        conn.close()
+
+
 def main():
-    parser = argparse.ArgumentParser(description='Scan a directory for ROMs to add to Lutris.')
-    parser.add_argument('-l', '--game_list', default=cfg.GAMES_LIST,
-                        help='Directory to scan for games.')
-    parser.add_argument('-ld', '--lutris-database', type=str,
-                        default=cfg.LUTRIS_DATABASE,
+    parser = argparse.ArgumentParser(
+        description='Backfill missing cover art, banners, game sizes, and completion dates '
+                    'for the Lutris library.'
+    )
+    parser.add_argument('-ld', '--lutris-database', type=str, default=cfg.LUTRIS_DATABASE,
                         help='Path to the Lutris SQLite database.')
-    parser.add_argument('-ly', '--lutris-yml-dir', type=directory,
-                        default=cfg.LUTRIS_YML_DIR,
+    parser.add_argument('-ly', '--lutris-yml-dir', type=str, default=cfg.LUTRIS_YML_DIR,
                         help='Directory containing Lutris yml files.')
-    parser.add_argument('-lg', '--lutris-game-dir', type=directory,
-                        default=cfg.LUTRIS_GAME_DIR,
-                        help='Lutris games install dir.')
-    parser.add_argument('-n', '--no-write', action='store_true',
-                        help="")
-    parser.add_argument('--no-cover', action='store_true',
-                        help="Skip fetching cover art from SteamGridDB.")
+    parser.add_argument('-lg', '--lutris-game-dir', type=str, default=None,
+                        help='Root directory containing game folders '
+                             '(defaults to the parent of GAMES_LIST).')
+    parser.add_argument('--covers', action='store_true',
+                        help='Only download missing cover art.')
+    parser.add_argument('--banners', action='store_true',
+                        help='Only download missing banners.')
+    parser.add_argument('--sizes', action='store_true',
+                        help='Only compute missing game sizes.')
+    parser.add_argument('--completion-list', type=str, default=None,
+                        help='Path to a games completion list (one "YYYY:" header per year, '
+                             'followed by the games completed that year) used to populate '
+                             'completed_at.')
     parser.add_argument('-v', '--verbose', action='store_true',
                         help="Enable verbose output.")
 
     args = parser.parse_args()
-    
-    setup_logging(verbose=args.verbose)
-    
-    logger.info("Starting batch_add.py")
-    logger.debug("Game list: %s", args.game_list)
-    logger.debug("Lutris database: %s", args.lutris_database)
-    logger.debug("Lutris YML dir: %s", args.lutris_yml_dir)
 
-    if os.path.isfile(args.lutris_database):
-        conn = sqlite3.connect(args.lutris_database)
-        cur = conn.cursor()
-        logger.info("Connected to Lutris database")
-    else:
+    setup_logging(verbose=args.verbose)
+
+    if not os.path.isfile(args.lutris_database):
         logger.error("Cannot open database: %s", args.lutris_database)
         sys.exit(1)
 
-    try:
-        cur.execute("select max(id) from games")
-    except sqlite3.OperationalError:
-        logger.error("SQLite error: %s is not a valid Lutris database", args.lutris_database)
-        sys.exit(1)
-    c = cur.execute('SELECT slug FROM games')
-    exist_games = [x[0] for x in c.fetchall()]
-    logger.debug("Found %d existing games in database", len(exist_games))
-    
-    with open(args.game_list, 'r') as f:
-        exes = [x.rstrip('\n') for x in f.readlines()]
-    logger.info("Read %d entries from game list", len(exes))
-    
-    root_dir = Path(args.game_list).parents[0]
-    added_count = 0
-    skipped_count = 0
-    
-    for entry in exes:
-        exe = os.path.join(root_dir, entry)
-        folder = Path(entry).parts[0]
-        game = re.sub(r"\..*", "", os.path.basename(folder))
-        game = re.sub(r"\s+", " ", game).strip(" ")
-        slug = slugify(game)
+    root = Path(args.lutris_game_dir) if args.lutris_game_dir else Path(cfg.GAMES_LIST).parents[0]
+    logger.info("Games root directory: %s", root)
 
-        if slug in exist_games:
-            logger.debug("Skipping existing game: %s (%s)", game, slug)
-            skipped_count += 1
-            continue
+    specified = args.covers or args.banners or args.sizes
+    do_covers = args.covers or not specified
+    do_banners = args.banners or not specified
+    do_sizes = args.sizes or not specified
 
-        if args.no_write:
-            logger.info("[DRY RUN] Would add game: %s (%s)", game, slug)
-            logger.debug("  Executable: %s", exe)
-            logger.debug("  YML file: %s", os.path.join(
-                args.lutris_yml_dir, "{}-*.yml".format(slug)))
-            added_count += 1
-            continue
+    if do_sizes:
+        logger.info("Scanning for missing game sizes...")
+        count = backfill_sizes(args.lutris_database, args.lutris_yml_dir, root)
+        logger.info("Computed size for %d game(s)", count)
 
-        _, added = add_game(
-            conn, cur,
-            game_name=game,
-            exe=exe,
-            category=cfg.DEFAULT_CATEGORY,
-            yml_dir=args.lutris_yml_dir,
-            fetch_cover=not args.no_cover,
-        )
-        if added:
-            added_count += 1
-        else:
-            skipped_count += 1
+    if do_covers:
+        logger.info("Scanning for missing cover art...")
+        count = cover_art.fetch_all_missing(args.lutris_database, "covers", verbose=args.verbose)
+        logger.info("Downloaded %d new cover(s)", count)
 
-    logger.info("Batch add complete. Added: %d, Skipped: %d", added_count, skipped_count)
+    if do_banners:
+        logger.info("Scanning for missing banners...")
+        count = cover_art.fetch_all_missing(args.lutris_database, "banners", verbose=args.verbose)
+        logger.info("Downloaded %d new banner(s)", count)
+
+    if args.completion_list:
+        logger.info("Populating completion dates from %s...", args.completion_list)
+        count = backfill_completions(args.lutris_database, args.completion_list)
+        logger.info("Marked %d game(s) as completed", count)
+
+    logger.info("Backfill complete.")
+
 
 if __name__ == '__main__':
     main()

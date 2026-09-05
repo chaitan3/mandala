@@ -4,6 +4,7 @@ import os
 import argparse
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory, render_template_string, abort
@@ -69,6 +70,92 @@ def column_exists(conn, table, column):
     return column in cols
 
 
+def table_exists(conn, table):
+    row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name = ?", (table,)
+    ).fetchone()
+    return row is not None
+
+
+def ensure_extra_table(conn):
+    """Create the sidecar game_extra table if it does not already exist."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS game_extra ("
+        "  game_id INTEGER PRIMARY KEY,"
+        "  size_bytes INTEGER,"
+        "  completed_at INTEGER"
+        ")"
+    )
+
+
+def _parse_size(size_bytes):
+    """Return a human-readable size from a byte count."""
+    if size_bytes is None:
+        return None
+    try:
+        b = int(size_bytes)
+    except (TypeError, ValueError):
+        return None
+    if b < 0:
+        return None
+    if b < 1024:
+        return f"{b} B"
+    if b < 1024 ** 2:
+        return f"{b / 1024:.1f} KB"
+    if b < 1024 ** 3:
+        return f"{b / 1024 ** 2:.1f} MB"
+    if b < 1024 ** 4:
+        return f"{b / 1024 ** 3:.1f} GB"
+    return f"{b / 1024 ** 4:.2f} TB"
+
+
+def _dir_size(path):
+    """Recursively sum the size of all files under a directory."""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def _game_root_dir(exe_rel):
+    """Return the game's root folder (the first folder in the relative exe path)."""
+    parts = Path(exe_rel).parts
+    if not parts:
+        return None
+    candidate = Path(games_root()) / parts[0]
+    return candidate if candidate.is_dir() else None
+
+
+def _compute_size_async(game_id, exe_rel):
+    """Compute a game's size in a background thread and store it in game_extra."""
+    def worker():
+        try:
+            root_dir = _game_root_dir(exe_rel)
+            if root_dir is None:
+                logger.warning("Could not locate game root folder for %s", exe_rel)
+                return
+            size = _dir_size(root_dir)
+            conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+            try:
+                ensure_extra_table(conn)
+                conn.execute(
+                    "INSERT INTO game_extra (game_id, size_bytes) VALUES (?, ?) "
+                    "ON CONFLICT(game_id) DO UPDATE SET size_bytes = excluded.size_bytes",
+                    (game_id, size),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            logger.info("Computed size for game %s: %s bytes", game_id, size)
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to compute size for game %s", game_id)
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def get_games(conn, name_filter=None, category=None, hidden=False):
     """Return a list of games, optionally filtered by search name and category."""
     where = []
@@ -89,10 +176,17 @@ def get_games(conn, name_filter=None, category=None, hidden=False):
         where.append("c.name = ?")
         params.append(category)
 
+    extra_join = ""
+    extra_cols = ", NULL AS size_bytes, NULL AS completed_at"
+    if table_exists(conn, "game_extra"):
+        extra_join = " LEFT JOIN game_extra ge ON ge.game_id = g.id"
+        extra_cols = ", ge.size_bytes, ge.completed_at"
+
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
-    sql = ("SELECT g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform "
-           "FROM games g {join}{where} ORDER BY g.name COLLATE NOCASE").format(
-        join=join, where=where_sql)
+    sql = ("SELECT g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform"
+           "{extra_cols} "
+           "FROM games g {join}{extra_join}{where} ORDER BY g.name COLLATE NOCASE").format(
+        join=join, extra_join=extra_join, extra_cols=extra_cols, where=where_sql)
 
     rows = conn.execute(sql, params).fetchall()
     return rows
@@ -121,6 +215,10 @@ def api_games():
             "playtimeRaw": g["playtime"],
             "lastplayed": _parse_lastplayed(g["lastplayed"]),
             "lastplayedRaw": g["lastplayed"],
+            "size": _parse_size(g["size_bytes"]),
+            "sizeBytes": g["size_bytes"],
+            "completedAt": _parse_lastplayed(g["completed_at"]),
+            "completedAtRaw": g["completed_at"],
             "year": g["year"],
             "platform": g["platform"],
         })
@@ -135,6 +233,8 @@ def api_update_game(slug):
     data = request.get_json(silent=True) or {}
     lastplayed = data.get("lastplayed")
     playtime = data.get("playtime")
+    has_completed = "completed_at" in data
+    completed_at = data.get("completed_at")
 
     # Validate inputs
     if lastplayed is not None:
@@ -149,6 +249,14 @@ def api_update_game(slug):
             return jsonify({"error": "Invalid playtime value"}), 400
         if playtime < 0:
             return jsonify({"error": "playtime cannot be negative"}), 400
+    if has_completed and completed_at is not None:
+        try:
+            completed_at = int(completed_at)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid completed_at value"}), 400
+
+    if lastplayed is None and playtime is None and not has_completed:
+        return jsonify({"error": "No fields to update"}), 400
 
     conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
     conn.row_factory = sqlite3.Row
@@ -157,6 +265,7 @@ def api_update_game(slug):
         if row is None:
             conn.close()
             return jsonify({"error": "Game not found"}), 404
+        game_id = row["id"]
 
         sets = []
         params = []
@@ -166,12 +275,17 @@ def api_update_game(slug):
         if playtime is not None:
             sets.append("playtime = ?")
             params.append(playtime)
-        if not sets:
-            conn.close()
-            return jsonify({"error": "No fields to update"}), 400
+        if sets:
+            params.append(slug)
+            conn.execute("UPDATE games SET " + ", ".join(sets) + " WHERE slug = ?", params)
 
-        params.append(slug)
-        conn.execute("UPDATE games SET " + ", ".join(sets) + " WHERE slug = ?", params)
+        if has_completed:
+            ensure_extra_table(conn)
+            conn.execute(
+                "INSERT INTO game_extra (game_id, completed_at) VALUES (?, ?) "
+                "ON CONFLICT(game_id) DO UPDATE SET completed_at = excluded.completed_at",
+                (game_id, completed_at),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -200,11 +314,18 @@ def api_add_game():
 
     conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
     cur = conn.cursor()
+    game_id = None
     try:
         slug, added = batch_add.add_game(
             conn, cur, game_name=name, exe=exe, category=category,
             yml_dir=cfg.LUTRIS_YML_DIR,
         )
+        if added:
+            row = conn.execute("SELECT id FROM games WHERE slug = ?", (slug,)).fetchone()
+            game_id = row[0] if row else None
+            if game_id is not None:
+                ensure_extra_table(conn)
+                conn.commit()
     except Exception as exc:  # noqa: BLE001
         conn.close()
         logger.exception("Failed to add game")
@@ -213,6 +334,10 @@ def api_add_game():
 
     if not added:
         return jsonify({"error": f"A game with slug '{slug}' already exists"}), 409
+
+    # Compute the game's size in the background (does not block the response).
+    if game_id is not None:
+        _compute_size_async(game_id, exe_rel)
 
     return jsonify({"ok": True, "slug": slug, "name": name, "exe": exe_rel})
 
@@ -608,6 +733,8 @@ aside li button.active { background: var(--accent); color: #fff; }
             <input type="number" id="editMins" min="0" max="59" step="1" placeholder="Min">
             <span>m</span>
         </div>
+        <label for="editCompleted">Completed on</label>
+        <input type="date" id="editCompleted">
         <div class="modal-actions">
             <button id="editCancel" class="btn secondary">Cancel</button>
             <button id="editSave" class="btn primary">Save</button>
@@ -729,6 +856,8 @@ function selectGame(i, card) {
         <div class="year">${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
         <div class="row"><span class="k">Last played</span><span>${g.lastplayed || 'Never'}</span></div>
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
+        <div class="row"><span class="k">Size</span><span>${g.size || '—'}</span></div>
+        <div class="row"><span class="k">Completed</span><span>${g.completedAt || 'No'}</span></div>
         <button id="edit-btn">✏️ Edit</button>`;
     document.getElementById('detail-close').addEventListener('click', closeDetail);
     document.getElementById('edit-btn').addEventListener('click', openEditModal);
@@ -745,12 +874,20 @@ const editModal = document.getElementById('editModal');
 const editLastplayed = document.getElementById('editLastplayed');
 const editHours = document.getElementById('editHours');
 const editMins = document.getElementById('editMins');
+const editCompleted = document.getElementById('editCompleted');
 
 function toLocalInput(ts) {
     if (!ts) return '';
     const d = new Date(ts * 1000);
     const pad = n => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function toDateInput(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 function openEditModal() {
@@ -760,6 +897,7 @@ function openEditModal() {
     const totalMin = Math.round(Number(currentGame.playtimeRaw) || 0);
     editHours.value = Math.floor(totalMin / 60);
     editMins.value = totalMin % 60;
+    editCompleted.value = toDateInput(currentGame.completedAtRaw);
     editModal.classList.add('show');
 }
 
@@ -775,10 +913,13 @@ document.getElementById('editSave').addEventListener('click', async () => {
     const hours = parseInt(editHours.value, 10) || 0;
     const mins = parseInt(editMins.value, 10) || 0;
     const playtime = hours * 60 + mins;
+    const completed_at = editCompleted.value
+        ? Math.floor(new Date(editCompleted.value + 'T00:00:00').getTime() / 1000)
+        : null;
     const res = await fetch('/api/games/' + encodeURIComponent(currentGame.slug), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lastplayed, playtime })
+        body: JSON.stringify({ lastplayed, playtime, completed_at })
     });
     if (res.ok) {
         closeEditModal();
