@@ -334,15 +334,55 @@ def _numeric_tokens(tokens):
     return {t for t in tokens if t.isdigit()}
 
 
-def _match_game(completion_name, games, matched_ids):
-    """Find the best DB game for a completion-list entry.
+# Words that merely qualify a game (edition, remaster, GOTY, etc.) and should
+# not prevent a match, but do NOT include numbers or "part" (which distinguish
+# different games, e.g. "Bioshock" vs "Bioshock 2").
+_QUALIFIER_TOKENS = {
+    "remaster", "remastered", "enhanced", "edition", "definitive",
+    "ultimate", "deluxe", "premium", "complete", "collection",
+    "anniversary", "classic", "redux", "reforged", "remake",
+    "revised", "reloaded", "resynced", "hd", "special", "original",
+    "expanded", "rebalanced", "updated", "standard", "digital",
+    "collectors", "collector", "directors", "director", "cut",
+    "game", "year", "of", "the", "and", "a", "an", "goty",
+}
 
-    Avoids base/sequel confusion: a completion name is never fuzzy-matched to a
-    game whose name is just the completion name plus a different number (e.g.
-    "Bioshock" vs "Bioshock 2", "Part 1" vs "Part 2", "Halo 2" vs "Halo 3").
-    """
-    cn = _norm(completion_name)
+
+def _name_score(cn, cand):
+    """Similarity in [0, 1] for two normalized names; 0 means 'not the same game'."""
+    if cn == cand:
+        return 1.0
     c_tokens = set(cn.split())
+    g_tokens = set(cand.split())
+    if not c_tokens or not g_tokens:
+        return 0.0
+
+    # Same words but different numbers -> different game (Part 1 vs Part 2, Halo 2 vs Halo 3).
+    if (_numeric_tokens(c_tokens) != _numeric_tokens(g_tokens)
+            and c_tokens - _numeric_tokens(c_tokens) == g_tokens - _numeric_tokens(g_tokens)):
+        return 0.0
+
+    # One name is a strict subset of the other.
+    if c_tokens < g_tokens or g_tokens < c_tokens:
+        smaller, larger = (c_tokens, g_tokens) if c_tokens < g_tokens else (g_tokens, c_tokens)
+        extra = larger - smaller
+        if _numeric_tokens(extra):
+            # Base game vs sequel (e.g. "Bioshock" vs "Bioshock 2").
+            return 0.0
+        if extra.issubset(_QUALIFIER_TOKENS):
+            # Same game, just with an edition/remaster/GOTY-style qualifier.
+            return 0.95
+        # Otherwise fall through to token overlap below.
+
+    union = len(c_tokens | g_tokens)
+    if union == 0:
+        return 0.0
+    return len(c_tokens & g_tokens) / union
+
+
+def _match_game(completion_name, games, matched_ids):
+    """Find the best DB game for a completion-list entry."""
+    cn = _norm(completion_name)
     best = None
     best_score = 0.0
     for g in games:
@@ -352,24 +392,7 @@ def _match_game(completion_name, games, matched_ids):
         for cand in candidates:
             if not cand:
                 continue
-            if cand == cn:
-                score = 1.0
-            else:
-                g_tokens = set(cand.split())
-                if not c_tokens or not g_tokens:
-                    continue
-                # Same non-numeric words but different numbers -> different game.
-                if (_numeric_tokens(c_tokens) != _numeric_tokens(g_tokens)
-                        and c_tokens - _numeric_tokens(c_tokens)
-                        == g_tokens - _numeric_tokens(g_tokens)):
-                    continue
-                # One name is a strict subset of the other -> risky base vs sequel.
-                if c_tokens < g_tokens or g_tokens < c_tokens:
-                    continue
-                union = len(c_tokens | g_tokens)
-                if union == 0:
-                    continue
-                score = len(c_tokens & g_tokens) / union
+            score = _name_score(cn, cand)
             if score > best_score:
                 best = g
                 best_score = score

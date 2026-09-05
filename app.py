@@ -557,6 +557,19 @@ header h1 { font-size: 20px; margin: 0; white-space: nowrap; }
     white-space: nowrap; flex-shrink: 0;
 }
 #add-btn:hover { filter: brightness(1.1); }
+#sortControls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+#sortBy {
+    padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel2); color: var(--text); font-size: 13px; outline: none;
+    cursor: pointer;
+}
+#sortBy:focus { border-color: var(--accent); }
+#sortDir {
+    width: 38px; height: 38px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel2); color: var(--text); font-size: 16px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+#sortDir:hover { border-color: var(--accent); }
 main { flex: 1; display: flex; overflow: hidden; }
 aside#sidebar {
     width: 210px; background: var(--panel); border-right: 1px solid var(--border);
@@ -614,9 +627,11 @@ aside li button.active { background: var(--accent); color: #fff; }
     header {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr) auto;
-        grid-template-areas: "menu title toggle" "search search add";
+        grid-template-areas: "menu title toggle" "search search add" "sort sort sort";
         gap: 10px; align-items: center; padding: 10px 12px;
     }
+    #sortControls { grid-area: sort; width: 100%; }
+    #sortBy { flex: 1; }
     header h1 {
         grid-area: title; font-size: 17px; margin: 0;
         min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -645,6 +660,14 @@ aside li button.active { background: var(--accent); color: #fff; }
         opacity: 0; pointer-events: none; transition: opacity .2s;
     }
     #overlay.show { opacity: 1; pointer-events: auto; }
+}
+/* On narrow phones there isn't room for the sort controls, so hide them.
+   On wider screens (tablets/landscape) they're shown in their own row. */
+@media (max-width: 640px) {
+    header {
+        grid-template-areas: "menu title toggle" "search search add";
+    }
+    #sortControls { display: none; }
 }
 #edit-btn {
     margin-top: 16px; width: 100%; padding: 10px; border-radius: 8px;
@@ -702,6 +725,15 @@ aside li button.active { background: var(--accent); color: #fff; }
     <div class="toggle" id="viewToggle">
         <button data-view="cover" class="active">Cover</button>
         <button data-view="banner">Banner</button>
+    </div>
+    <div id="sortControls">
+        <select id="sortBy" aria-label="Sort by">
+            <option value="lastplayed">Last played</option>
+            <option value="playtime">Playtime</option>
+            <option value="size">Size</option>
+            <option value="completed">Completed</option>
+        </select>
+        <button id="sortDir" aria-label="Sort direction">↓</button>
     </div>
 </header>
 <main>
@@ -765,7 +797,7 @@ const detail = document.getElementById('detail');
 const content = document.getElementById('content');
 const sidebar = document.getElementById('sidebar');
 const overlay = document.getElementById('overlay');
-let state = { view: 'cover', category: 'all', q: '' };
+let state = { view: 'cover', category: 'all', q: '', sort: 'lastplayed', sortDir: 'desc' };
 let games = [];
 let currentGame = null;
 const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
@@ -816,12 +848,29 @@ async function loadCategories() {
     }));
 }
 
+function sortValue(g) {
+    const key = {
+        lastplayed: 'lastplayedRaw',
+        playtime: 'playtimeRaw',
+        size: 'sizeBytes',
+        completed: 'completedAtRaw'
+    }[state.sort];
+    const v = g[key];
+    return v == null ? 0 : Number(v) || 0;
+}
+
+function sortGames() {
+    const dir = state.sortDir === 'asc' ? 1 : -1;
+    games.sort((a, b) => (sortValue(a) - sortValue(b)) * dir);
+}
+
 async function loadGames() {
     const params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.category && state.category !== 'all') params.set('category', state.category);
     const res = await fetch('/api/games?' + params.toString());
     games = await res.json();
+    sortGames();
     render();
 }
 
@@ -1094,6 +1143,20 @@ document.getElementById('viewToggle').addEventListener('click', e => {
     state.view = btn.dataset.view;
     document.querySelectorAll('#viewToggle button').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
+    render();
+});
+
+const sortBy = document.getElementById('sortBy');
+const sortDir = document.getElementById('sortDir');
+sortBy.addEventListener('change', e => {
+    state.sort = e.target.value;
+    sortGames();
+    render();
+});
+sortDir.addEventListener('click', () => {
+    state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+    sortDir.textContent = state.sortDir === 'desc' ? '↓' : '↑';
+    sortGames();
     render();
 });
 
