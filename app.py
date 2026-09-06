@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 
 import os
+import re
 import argparse
 import logging
 import sqlite3
 import threading
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_from_directory, render_template_string, abort
+from flask import Flask, jsonify, request, send_from_directory, send_file, render_template_string, abort
 
 import config as cfg
 import batch_add
+import steam_source
 
 logger = logging.getLogger(__name__)
 
@@ -183,13 +185,179 @@ def get_games(conn, name_filter=None, category=None, hidden=False):
         extra_cols = ", ge.size_bytes, ge.completed_at"
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
-    sql = ("SELECT g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform"
+    sql = ("SELECT g.id, g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform, "
+           "g.service, g.service_id"
            "{extra_cols} "
            "FROM games g {join}{extra_join}{where} ORDER BY g.name COLLATE NOCASE").format(
         join=join, extra_join=extra_join, extra_cols=extra_cols, where=where_sql)
 
     rows = conn.execute(sql, params).fetchall()
     return rows
+
+
+def _lutris_dict(g):
+    return {
+        "source": "lutris",
+        "key": g["slug"],
+        "slug": g["slug"],
+        "name": g["name"],
+        "playtime": _parse_playtime(g["playtime"]),
+        "playtimeRaw": g["playtime"],
+        "lastplayed": _parse_lastplayed(g["lastplayed"]),
+        "lastplayedRaw": g["lastplayed"],
+        "size": _parse_size(g["size_bytes"]),
+        "sizeBytes": g["size_bytes"],
+        "completedAt": _parse_lastplayed(g["completed_at"]),
+        "completedAtRaw": g["completed_at"],
+        "year": g["year"],
+        "platform": g["platform"],
+        "service_id": g["service_id"],
+        "categories": [],
+    }
+
+
+def _norm_name(s):
+    """Normalize a category name for fuzzy matching."""
+    s = s.lower()
+    s = re.sub(r"[^0-9a-z]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+_SMALL_WORDS = {"of", "the", "and", "a", "an", "in", "on", "for", "at", "to"}
+
+# Multi-letter gaming acronyms that should stay uppercase (e.g. AAA, VR, RPG).
+_ACRONYMS = {
+    "aaa", "vr", "rpg", "jrpg", "mmo", "rts", "fps", "goty", "moba", "dlc",
+    "dlcs", "nsfw", "pc", "dnd", "crt", "hdr", "4k", "2d", "3d", "gb", "gba",
+    "gbc", "nds", "3ds", "n64", "nes", "snes", "psx", "ps2", "ps3", "ps4",
+    "ps5", "xbox", "switch", "nsp", "wii", "gcn", "dc", "sat", "md", "sms",
+    "app", "api", "id", "url", "ui", "ux",
+}
+
+
+def _title_case_category(name):
+    """Normalize a collection name to Category case.
+
+    Short/acronym forms (e.g. ``AAA``, ``VR``, ``RPG``) are kept uppercase;
+    everything else is Title Cased (e.g. ``ROGUELIKE`` -> ``Roguelike``).
+    """
+    words = re.split(r"\s+", name.strip())
+    out = []
+    for idx, w in enumerate(words):
+        if not w:
+            continue
+        low = w.lower()
+        if idx > 0 and low in _SMALL_WORDS:
+            out.append(low)
+        elif (len(w) <= 3 and w.isalpha() and w.upper() == w) or low in _ACRONYMS:
+            out.append(w.upper())
+        else:
+            out.append(w[0].upper() + w[1:].lower())
+    return " ".join(out)
+
+
+def _match_category(collection_name, lutris_cats):
+    """Best-match a Steam collection name to a Lutris category (or None)."""
+    cn = _norm_name(collection_name)
+    best, best_score = None, 0.0
+    for cat in lutris_cats:
+        cand = _norm_name(cat)
+        if cand == cn:
+            return cat
+        c, g = set(cn.split()), set(cand.split())
+        union = len(c | g)
+        if not union:
+            continue
+        score = len(c & g) / union
+        if score > best_score:
+            best, best_score = cat, score
+    return best if best_score >= 0.6 else None
+
+
+def _lutris_category_names(conn):
+    rows = conn.execute("SELECT name FROM categories").fetchall()
+    return [r["name"] for r in rows]
+
+
+def _load_lutris_games(conn, name_filter=None):
+    """Return Lutris game dicts, each with a populated 'categories' list."""
+    rows = get_games(conn, name_filter=name_filter)
+    cats_by_game = {}
+    for r in conn.execute(
+        "SELECT gc.game_id, c.name FROM games_categories gc "
+        "JOIN categories c ON c.id = gc.category_id"
+    ):
+        cats_by_game.setdefault(r["game_id"], []).append(r["name"])
+    result = []
+    for g in rows:
+        d = _lutris_dict(g)
+        d["categories"] = cats_by_game.get(g["id"], [])
+        result.append(d)
+    return result
+
+
+def _load_steam_games(name_filter=None, lutris_cats=None):
+    """Return Steam game dicts with categories derived from Steam collections."""
+    games = steam_source.list_games(cfg.STEAM_ROOT)
+    completed = steam_source.get_completed_map()
+    playtimes = steam_source.load_playtimes(cfg.STEAM_ROOT)
+    collections = steam_source.read_collections(cfg.STEAM_ROOT)
+
+    # appid -> collection names
+    app_to_collections = {}
+    for cname, appids in collections.items():
+        for appid in appids:
+            app_to_collections.setdefault(appid, []).append(cname)
+
+    lutris_cats = lutris_cats or []
+    out = []
+    for g in games:
+        if name_filter and name_filter.lower() not in (g.get("name") or "").lower():
+            continue
+        appid = g["appid"]
+        completed_raw = completed.get(appid)
+        playtime_min = playtimes.get(appid)
+        cnames = app_to_collections.get(appid, [])
+        if not cnames:
+            cats = ["Steam"]
+        else:
+            cats = []
+            for cname in cnames:
+                norm = _title_case_category(cname)
+                matched = _match_category(norm, lutris_cats)
+                cats.append(matched if matched else norm)
+        out.append({
+            "source": "steam",
+            "key": appid,
+            "appid": appid,
+            "name": g.get("name"),
+            "platform": g.get("platform"),
+            "playtime": _parse_playtime(playtime_min),
+            "playtimeRaw": playtime_min,
+            "lastplayed": _parse_lastplayed(g.get("lastplayed")),
+            "lastplayedRaw": g.get("lastplayed"),
+            "size": _parse_size(g.get("size_bytes")),
+            "sizeBytes": g.get("size_bytes"),
+            "completedAt": _parse_lastplayed(completed_raw),
+            "completedAtRaw": completed_raw,
+            "year": None,
+            "categories": cats,
+        })
+    return out
+
+
+def _build_all_games(conn, name_filter=None):
+    """Combined Lutris + Steam games (Steam wins on conflict), each with categories."""
+    lutris_cats = _lutris_category_names(conn)
+    lutris = _load_lutris_games(conn, name_filter)
+    steam = _load_steam_games(name_filter, lutris_cats)
+    steam_appids = {g["appid"] for g in steam}
+    result = [
+        g for g in lutris
+        if not (g.get("service_id") and str(g["service_id"]) in steam_appids)
+    ]
+    result.extend(steam)
+    return result
 
 
 @app.route("/api/games")
@@ -203,26 +371,13 @@ def api_games():
     if category == "all":
         category = None
 
-    games = get_games(conn, name_filter=name_filter, category=category)
+    games = _build_all_games(conn, name_filter)
     conn.close()
 
-    result = []
-    for g in games:
-        result.append({
-            "slug": g["slug"],
-            "name": g["name"],
-            "playtime": _parse_playtime(g["playtime"]),
-            "playtimeRaw": g["playtime"],
-            "lastplayed": _parse_lastplayed(g["lastplayed"]),
-            "lastplayedRaw": g["lastplayed"],
-            "size": _parse_size(g["size_bytes"]),
-            "sizeBytes": g["size_bytes"],
-            "completedAt": _parse_lastplayed(g["completed_at"]),
-            "completedAtRaw": g["completed_at"],
-            "year": g["year"],
-            "platform": g["platform"],
-        })
-    return jsonify(result)
+    if category:
+        games = [g for g in games if category in g["categories"]]
+
+    return jsonify(games)
 
 
 @app.route("/api/games/<slug>", methods=["POST"])
@@ -290,6 +445,25 @@ def api_update_game(slug):
     finally:
         conn.close()
 
+    return jsonify({"ok": True})
+
+
+@app.route("/api/steam/<appid>", methods=["POST"])
+def api_update_steam(appid):
+    """Update Steam-only override fields (currently completed_at)."""
+    data = request.get_json(silent=True) or {}
+    completed_at = data.get("completed_at")
+    if completed_at is not None:
+        try:
+            completed_at = int(completed_at)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid completed_at value"}), 400
+
+    try:
+        steam_source.set_completed(appid, completed_at)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Failed to update Steam game %s", appid)
+        return jsonify({"error": str(exc)}), 500
     return jsonify({"ok": True})
 
 
@@ -383,19 +557,39 @@ def api_categories():
     conn = connect_db()
     if conn is None:
         return jsonify({"error": "Lutris database not found"}, 404)
-    hidden_join = " AND g.hidden = 0" if column_exists(conn, "games", "hidden") else ""
-    rows = conn.execute(
-        "SELECT c.id, c.name, COUNT(gc.game_id) AS game_count "
-        "FROM categories c "
-        "LEFT JOIN games_categories gc ON gc.category_id = c.id "
-        "LEFT JOIN games g ON g.id = gc.game_id" + hidden_join + " "
-        "GROUP BY c.id ORDER BY c.name COLLATE NOCASE").fetchall()
+
+    games = _build_all_games(conn)
     conn.close()
-    return jsonify([{"id": r["id"], "name": r["name"], "count": r["game_count"]} for r in rows])
+
+    counts = {}
+    for g in games:
+        for c in g["categories"]:
+            counts[c] = counts.get(c, 0) + 1
+
+    cats = [{"name": n, "count": c}
+            for n, c in sorted(counts.items(), key=lambda x: x[0].lower())]
+    return jsonify({"categories": cats, "total": len(games)})
 
 
 @app.route("/assets/<asset_type>/<slug>")
 def asset(asset_type, slug):
+    source = request.args.get("source", "lutris")
+    safe = Path(slug).name
+
+    # Steam artwork is served from the local Steam librarycache only.
+    if source == "steam":
+        if asset_type == "cover":
+            fallback = "cover"
+            art = steam_source.find_steam_art(cfg.STEAM_ROOT, safe, "cover")
+        elif asset_type == "banner":
+            fallback = "banner"
+            art = steam_source.find_steam_art(cfg.STEAM_ROOT, safe, "banner")
+        else:
+            abort(404)
+        if art:
+            return send_file(art)
+        return send_from_directory("static", f"placeholder_{fallback}.svg")
+
     if asset_type == "cover":
         path = cfg.COVER_PATH
         fallback = "cover"
@@ -405,7 +599,6 @@ def asset(asset_type, slug):
     else:
         abort(404)
 
-    safe = Path(slug).name
     filepath = os.path.join(path, safe + ".jpg")
     if os.path.isfile(filepath):
         return send_from_directory(path, safe + ".jpg")
@@ -416,8 +609,8 @@ def asset(asset_type, slug):
 @app.route("/manifest.json")
 def manifest():
     return jsonify({
-        "name": "Lutris Library",
-        "short_name": "Lutris",
+        "name": "Games Library",
+        "short_name": "Games",
         "start_url": "/",
         "display": "standalone",
         "background_color": "#10141c",
@@ -506,11 +699,11 @@ INDEX_HTML = """<!DOCTYPE html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Lutris">
+<meta name="apple-mobile-web-app-title" content="Games Library">
 <link rel="manifest" href="/manifest.json">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
 <link rel="icon" href="/static/icon-192.png">
-<title>Lutris Library</title>
+<title>Games Library</title>
 <style>
 :root {
     --bg: #10141c;
@@ -608,6 +801,16 @@ aside li button.active { background: var(--accent); color: #fff; }
     position: absolute; left: 0; right: 0; bottom: 0; padding: 8px;
     background: linear-gradient(transparent, rgba(0,0,0,.85));
     font-size: 12px; font-weight: 600; line-height: 1.25; text-shadow: 0 1px 3px #000;
+}
+.badge {
+    display: inline-block; background: #1b2838; color: #66c0f4;
+    font-size: 10px; font-weight: 700; letter-spacing: .04em;
+    text-transform: uppercase; padding: 3px 7px; border-radius: 4px;
+    vertical-align: middle; margin-right: 6px;
+}
+.card .badge {
+    position: absolute; top: 8px; right: 8px; margin: 0;
+    background: rgba(0,0,0,.7); border: 1px solid #66c0f4;
 }
 #detail {
     width: 280px; background: var(--panel); border-left: 1px solid var(--border);
@@ -719,7 +922,7 @@ aside li button.active { background: var(--accent); color: #fff; }
 <body>
 <header>
     <button id="menu-btn" aria-label="Open categories">☰</button>
-    <h1>🎮 Lutris Library</h1>
+    <h1>🎮 Games Library</h1>
     <input id="search" type="text" placeholder="Search games...">
     <button id="add-btn">＋ Add</button>
     <div class="toggle" id="viewToggle">
@@ -732,6 +935,7 @@ aside li button.active { background: var(--accent); color: #fff; }
             <option value="playtime">Playtime</option>
             <option value="size">Size</option>
             <option value="completed">Completed</option>
+            <option value="name">Name</option>
         </select>
         <button id="sortDir" aria-label="Sort direction">↓</button>
     </div>
@@ -822,17 +1026,20 @@ document.getElementById('menu-btn').addEventListener('click', () => sidebar.clas
 document.getElementById('detail-close').addEventListener('click', closeDetail);
 overlay.addEventListener('click', () => { closeSidebar(); closeDetail(); });
 
-function assetUrl(slug, view) {
-    return view === 'cover' ? `/assets/cover/${slug}` : `/assets/banner/${slug}`;
+function assetUrl(g, view) {
+    const type = view === 'cover' ? 'cover' : 'banner';
+    const q = g.source === 'steam' ? '?source=steam' : '';
+    return `/assets/${type}/${g.key}${q}`;
 }
 
 async function loadCategories() {
     const res = await fetch('/api/categories');
-    const cats = await res.json();
+    const data = await res.json();
+    const cats = data.categories;
     const list = document.getElementById('catList');
     list.innerHTML = '';
     const allBtn = document.createElement('li');
-    allBtn.innerHTML = `<button data-cat="all" class="active">All Games <span class="count"></span></button>`;
+    allBtn.innerHTML = `<button data-cat="all" class="active">All Games <span class="count">${data.total}</span></button>`;
     list.appendChild(allBtn);
     for (const c of cats) {
         const li = document.createElement('li');
@@ -861,7 +1068,15 @@ function sortValue(g) {
 
 function sortGames() {
     const dir = state.sortDir === 'asc' ? 1 : -1;
-    games.sort((a, b) => (sortValue(a) - sortValue(b)) * dir);
+    if (state.sort === 'name') {
+        games.sort((a, b) => {
+            const na = (a.name || '').toLowerCase();
+            const nb = (b.name || '').toLowerCase();
+            return (na < nb ? -1 : na > nb ? 1 : 0) * dir;
+        });
+    } else {
+        games.sort((a, b) => (sortValue(a) - sortValue(b)) * dir);
+    }
 }
 
 async function loadGames() {
@@ -885,7 +1100,9 @@ function render() {
         const card = document.createElement('div');
         card.className = 'card';
         card.dataset.index = i;
-        card.innerHTML = `<img loading="lazy" src="${assetUrl(g.slug, state.view)}" alt="${esc(g.name)}"><div class="name">${esc(g.name)}</div>`;
+        card.innerHTML = `<img loading="lazy" src="${assetUrl(g, state.view)}" alt="${esc(g.name)}">` +
+            (g.source === 'steam' ? `<div class="badge steam">Steam</div>` : '') +
+            `<div class="name">${esc(g.name)}</div>`;
         card.addEventListener('click', () => selectGame(i, card));
         grid.appendChild(card);
     });
@@ -901,8 +1118,8 @@ function selectGame(i, card) {
             <h2 style="margin:0;font-size:16px">${esc(g.name)}</h2>
             <button id="detail-close" aria-label="Close details">✕</button>
         </div>
-        <img class="thumb" src="${assetUrl(g.slug, 'cover')}" alt="${esc(g.name)}">
-        <div class="year">${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
+        <img class="thumb" src="${assetUrl(g, 'cover')}" alt="${esc(g.name)}">
+        <div class="year">${g.source === 'steam' ? '<span class="badge steam">Steam</span>' : ''}${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
         <div class="row"><span class="k">Last played</span><span>${g.lastplayed || 'Never'}</span></div>
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
         <div class="row"><span class="k">Size</span><span>${g.size || '—'}</span></div>
@@ -941,11 +1158,15 @@ function toDateInput(ts) {
 
 function openEditModal() {
     if (!currentGame) return;
-    document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name;
+    const isSteam = currentGame.source === 'steam';
+    document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name + (isSteam ? ' (Steam)' : '');
     editLastplayed.value = toLocalInput(currentGame.lastplayedRaw);
+    editLastplayed.disabled = isSteam;
     const totalMin = Math.round(Number(currentGame.playtimeRaw) || 0);
     editHours.value = Math.floor(totalMin / 60);
+    editHours.disabled = isSteam;
     editMins.value = totalMin % 60;
+    editMins.disabled = isSteam;
     editCompleted.value = toDateInput(currentGame.completedAtRaw);
     editModal.classList.add('show');
 }
@@ -958,23 +1179,32 @@ editModal.addEventListener('click', e => { if (e.target === editModal) closeEdit
 document.getElementById('editCancel').addEventListener('click', closeEditModal);
 document.getElementById('editSave').addEventListener('click', async () => {
     if (!currentGame) return;
-    const lastplayed = editLastplayed.value ? Math.floor(new Date(editLastplayed.value).getTime() / 1000) : 0;
-    const hours = parseInt(editHours.value, 10) || 0;
-    const mins = parseInt(editMins.value, 10) || 0;
-    const playtime = hours * 60 + mins;
+    const isSteam = currentGame.source === 'steam';
     const completed_at = editCompleted.value
         ? Math.floor(new Date(editCompleted.value + 'T00:00:00').getTime() / 1000)
         : null;
-    const res = await fetch('/api/games/' + encodeURIComponent(currentGame.slug), {
+    let url, body;
+    if (isSteam) {
+        url = '/api/steam/' + encodeURIComponent(currentGame.key);
+        body = JSON.stringify({ completed_at });
+    } else {
+        const lastplayed = editLastplayed.value ? Math.floor(new Date(editLastplayed.value).getTime() / 1000) : 0;
+        const hours = parseInt(editHours.value, 10) || 0;
+        const mins = parseInt(editMins.value, 10) || 0;
+        const playtime = hours * 60 + mins;
+        url = '/api/games/' + encodeURIComponent(currentGame.key);
+        body = JSON.stringify({ lastplayed, playtime, completed_at });
+    }
+    const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lastplayed, playtime, completed_at })
+        body: body
     });
     if (res.ok) {
         closeEditModal();
         await loadGames();
         // reselect the same game to refresh the panel
-        const idx = games.findIndex(g => g.slug === currentGame.slug);
+        const idx = games.findIndex(g => g.source === currentGame.source && g.key === currentGame.key);
         if (idx !== -1) selectGame(idx, grid.querySelectorAll('.card')[idx]);
     } else {
         alert('Failed to save changes');
@@ -1150,6 +1380,11 @@ const sortBy = document.getElementById('sortBy');
 const sortDir = document.getElementById('sortDir');
 sortBy.addEventListener('change', e => {
     state.sort = e.target.value;
+    // Alphabetical defaults to ascending (A->Z); the toggle still flips it.
+    if (state.sort === 'name' && state.sortDir === 'desc') {
+        state.sortDir = 'asc';
+        sortDir.textContent = '↑';
+    }
     sortGames();
     render();
 });

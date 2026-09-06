@@ -5,6 +5,13 @@ LUTRIS_DATABASE = os.path.join(os.path.expanduser('~'), '.local', 'share', 'lutr
 LUTRIS_YML_DIR = os.path.join(os.path.expanduser('~'), '.config', 'lutris', 'games')
 LUTRIS_GAME_DIR = os.path.join(os.path.expanduser('~'), 'games')
 
+# Steam installation root (library folders are discovered via libraryfolders.vdf)
+STEAM_ROOT = os.path.expanduser("~/.local/share/Steam")
+STEAM_ENABLED = True
+# Separate SQLite file for Steam overrides (e.g. completed_at), kept in the same
+# directory as the Lutris database so it backs up/travels with it.
+STEAM_EXTRA_DB = os.path.join(os.path.dirname(LUTRIS_DATABASE), "steam.db")
+
 FETCH_COVER_ART = True
 FETCH_BANNER_ART = True
 DEFAULT_CATEGORY = "AAA"
