@@ -11,6 +11,8 @@ STEAM_ENABLED = True
 # Separate SQLite file for Steam overrides (e.g. completed_at), kept in the same
 # directory as the Lutris database so it backs up/travels with it.
 STEAM_EXTRA_DB = os.path.join(os.path.dirname(LUTRIS_DATABASE), "steam.db")
+# Cache for downloaded Steam cover/banner art, mirroring the appcache/librarycache layout.
+STEAM_CACHE_DIR = os.path.join(os.path.dirname(STEAM_EXTRA_DB), "steamcache")
 
 FETCH_COVER_ART = True
 FETCH_BANNER_ART = True

@@ -17,10 +17,12 @@ import glob
 import json
 import argparse
 import logging
+import threading
 import sqlite3
 from pathlib import Path
 
 import config as cfg
+import cover_art
 
 logger = logging.getLogger(__name__)
 
@@ -235,9 +237,109 @@ def extract_game(acf_dict, library_root):
     }
 
 
+# --- Tool / non-game filtering (appinfo.vdf) --------------------------------
+
+# App types we consider "games" (everything else, e.g. tools/apps/videos, is skipped).
+_GAME_TYPES = {"game", "demo", "mod"}
+_tool_appids_cache = {}
+
+# Steam tools / non-games that are commonly installed on Linux but may not be
+# listed in appinfo.vdf (or are only present when the `vdf` package is available).
+# Proton versions change appids over time, so we also fall back to name matching.
+_KNOWN_TOOL_APPIDS = {
+    "1493710",  # Proton Experimental
+    "1580130",  # Proton 6.3
+    "2348590",  # Proton 8.0
+    "1070560",  # Steam Linux Runtime
+    "1628350",  # Steam Linux Runtime (soldier)
+    "1391110",  # Steam Linux Runtime
+    "228980",   # Steamworks Common Redistributables
+}
+
+# Name substrings that strongly indicate a Steam tool rather than a game.
+_TOOL_NAME_MARKERS = (
+    "proton",
+    "linux runtime",
+    "steamworks",
+    "common redistributables",
+    "dedicated server",
+    "compatibility tool",
+    "source sdk",
+)
+
+
+def _is_tool_name(name):
+    """True if a game name looks like a Steam tool rather than a game."""
+    if not name:
+        return False
+    low = str(name).lower()
+    return any(marker in low for marker in _TOOL_NAME_MARKERS)
+
+
+def _load_appinfo(path):
+    """Parse appcache/appinfo.vdf (binary VDF), falling back to the text parser."""
+    try:
+        import vdf
+    except ImportError:
+        logger.debug("vdf not installed; cannot read appinfo.vdf to filter tools")
+        return None
+    # Real appinfo.vdf is a binary VDF.
+    try:
+        with open(path, "rb") as f:
+            return vdf.binary_load(f)
+    except Exception:  # noqa: BLE001
+        pass
+    # Fallback: try as a text VDF.
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return vdf.load(f)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to parse %s: %s", path, exc)
+        return None
+
+
+def _tools_from_appinfo(data):
+    """Return appids whose appinfo type is not a game type."""
+    tools = set()
+    apps = data.get("appinfo") if isinstance(data, dict) else None
+    if not isinstance(apps, dict):
+        return tools
+    for appid, info in apps.items():
+        if not isinstance(info, dict):
+            continue
+        common = info.get("common")
+        app_type = str(common.get("type", "")).lower() if isinstance(common, dict) else ""
+        if app_type and app_type not in _GAME_TYPES:
+            tools.add(str(appid))
+    return tools
+
+
+def _load_tool_appids(steam_root):
+    """Return a set of appids that are Steam tools / non-games (cached).
+
+    Always seeds from :data:`_KNOWN_TOOL_APPIDS` so common tools (e.g. Proton)
+    are excluded even when ``appinfo.vdf`` can't be read (e.g. no ``vdf``
+    package, or the app isn't in the appinfo cache).
+    """
+    if steam_root in _tool_appids_cache:
+        return _tool_appids_cache[steam_root]
+    appinfo = os.path.join(steam_root, "appcache", "appinfo.vdf")
+    tools = set(_KNOWN_TOOL_APPIDS)
+    if os.path.isfile(appinfo):
+        data = _load_appinfo(appinfo)
+        if data is not None:
+            tools |= _tools_from_appinfo(data)
+    _tool_appids_cache[steam_root] = tools
+    return tools
+
+
 def list_games(steam_root, include_uninstalled=False):
-    """Return a list of normalized game records from all library folders."""
+    """Return a list of normalized game records from all library folders.
+
+    Steam tools / non-games are filtered out.
+    """
     roots = find_library_folders(steam_root)
+    tools = _load_tool_appids(steam_root)
     games = []
     for path in iter_appmanifests(roots):
         try:
@@ -249,6 +351,9 @@ def list_games(steam_root, include_uninstalled=False):
         library_root = os.path.dirname(os.path.dirname(path))
         game = extract_game(acf, library_root)
         if not game["installed"] and not include_uninstalled:
+            continue
+        if game["appid"] in tools or _is_tool_name(game.get("name")):
+            logger.debug("Skipping Steam tool %s (%s)", game["name"], game["appid"])
             continue
         games.append(game)
 
@@ -345,13 +450,12 @@ def steam_available(steam_root=None):
     )
 
 
-def find_steam_art(steam_root, appid, kind):
-    """Find a local Steam library image for an appid.
+def _find_in_appcache(steam_root, appid, kind):
+    """Search Steam's own ``appcache/librarycache/<appid>/`` folder for art.
 
-    Images live under ``<steam_root>/appcache/librarycache/<appid>/`` and may be
-    either directly in that folder or in a random-hash subfolder. ``kind`` is
-    ``"cover"`` (portrait, 600x900) or ``"banner"`` (wide header/hero).
-    Returns a path, or ``None`` if no local image exists.
+    Images may be directly in that folder or in a random-hash subfolder. ``kind``
+    is ``"cover"`` (portrait, 600x900) or ``"banner"`` (wide header/hero).
+    Returns a path, or ``None`` if none found.
     """
     base = os.path.join(steam_root, "appcache", "librarycache", str(appid))
     if not os.path.isdir(base):
@@ -404,6 +508,96 @@ def find_steam_art(steam_root, appid, kind):
 
     candidates.sort(key=sort_key)
     return candidates[0]
+
+
+def steam_cache_path(steam_root, appid, kind):
+    """Path for a downloaded Steam asset, mirroring appcache/librarycache layout."""
+    base = os.path.join(cfg.STEAM_CACHE_DIR, str(appid))
+    if kind == "cover":
+        return os.path.join(base, "library_600x900.jpg")
+    return os.path.join(base, "header.jpg")
+
+
+def find_steam_art(steam_root, appid, kind):
+    """Return a path to Steam art (appcache librarycache first, then our cache)."""
+    path = _find_in_appcache(steam_root, appid, kind)
+    if path:
+        return path
+    cache = steam_cache_path(steam_root, appid, kind)
+    if os.path.isfile(cache):
+        return cache
+    return None
+
+
+def fetch_steam_art(steam_root, appid, kind, name=None):
+    """Download one Steam asset (cover/banner) into the steamcache folder.
+
+    Reuses :func:`cover_art.download_steam_asset`, which resolves the Steam CDN
+    base via ``appdetails`` and downloads the image directly (no SteamGridDB).
+    Returns True if the asset is present afterwards.
+    """
+    # If the art is already available (Steam's librarycache or our steamcache),
+    # there's nothing to download.
+    if find_steam_art(steam_root, appid, kind):
+        return True
+    filepath = steam_cache_path(steam_root, appid, kind)
+    asset_type = "Cover" if kind == "cover" else "Banner"
+    label = f'"{name}" ({appid})' if name else f"appid {appid}"
+    try:
+        ok = cover_art.download_steam_asset(appid, asset_type, filepath)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to fetch %s art for %s: %s", asset_type, label, exc)
+        return False
+    if not ok:
+        logger.info("No %s art available for %s", asset_type, label)
+    return ok
+
+
+def fetch_missing_art(steam_root):
+    """Download missing covers/banners for all installed Steam games.
+
+    Returns ``(covers_downloaded, banners_downloaded)``. Tools / non-games are
+    already excluded by :func:`list_games`.
+    """
+    covers = banners = 0
+    for g in list_games(steam_root):
+        appid = g["appid"]
+        name = g.get("name")
+        for kind in ("cover", "banner"):
+            # Skip if the art already exists in Steam's librarycache or our
+            # steamcache; only fetch for games that have no local art at all.
+            if find_steam_art(steam_root, appid, kind):
+                continue
+            if fetch_steam_art(steam_root, appid, kind, name):
+                if kind == "cover":
+                    covers += 1
+                else:
+                    banners += 1
+    return (covers, banners)
+
+
+_inflight_art = set()
+
+
+def ensure_steam_art_async(steam_root, appid, kind, name=None):
+    """Kick off a background download for a missing asset (deduplicated)."""
+    if find_steam_art(steam_root, appid, kind):
+        return
+    key = (str(appid), kind)
+    if key in _inflight_art:
+        return
+    _inflight_art.add(key)
+    label = f'"{name}" ({appid})' if name else f"appid {appid}"
+
+    def worker():
+        try:
+            fetch_steam_art(steam_root, appid, kind, name)
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to fetch Steam art for %s", label)
+        finally:
+            _inflight_art.discard(key)
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 # --- Steam override sidecar (separate SQLite file) --------------------------
@@ -546,6 +740,8 @@ def main():
                         help="Also list Steam collections.")
     parser.add_argument("--dump-collections-raw", action="store_true",
                         help="Print the raw parsed collections.vdf for inspection.")
+    parser.add_argument("--fetch-art", action="store_true",
+                        help="Download missing cover/banner art for installed Steam games.")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Enable verbose output.")
     args = parser.parse_args()
@@ -584,6 +780,11 @@ def main():
         print(f"Collections ({len(collections)}):")
         for name, appids in sorted(collections.items()):
             print(f"  {name}: {len(appids)} game(s) -> {', '.join(appids)}")
+
+    if args.fetch_art:
+        print()
+        covers, banners = fetch_missing_art(args.steam_root)
+        print(f"Downloaded {covers} new cover(s) and {banners} new banner(s)")
 
 
 if __name__ == "__main__":

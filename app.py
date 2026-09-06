@@ -576,18 +576,22 @@ def asset(asset_type, slug):
     source = request.args.get("source", "lutris")
     safe = Path(slug).name
 
-    # Steam artwork is served from the local Steam librarycache only.
+    # Steam artwork: prefer Steam's own librarycache, then our steamcache.
     if source == "steam":
         if asset_type == "cover":
             fallback = "cover"
+            kind = "cover"
             art = steam_source.find_steam_art(cfg.STEAM_ROOT, safe, "cover")
         elif asset_type == "banner":
             fallback = "banner"
+            kind = "banner"
             art = steam_source.find_steam_art(cfg.STEAM_ROOT, safe, "banner")
         else:
             abort(404)
         if art:
             return send_file(art)
+        # Not cached yet: kick off a background download for this appid.
+        steam_source.ensure_steam_art_async(cfg.STEAM_ROOT, safe, kind)
         return send_from_directory("static", f"placeholder_{fallback}.svg")
 
     if asset_type == "cover":

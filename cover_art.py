@@ -14,6 +14,10 @@ STEAM_CDN_FILES = {
     "Banner": ["header_2x.jpg", "header.jpg"],
 }
 
+# App types on the Steam store that are treated as games (everything else, e.g.
+# tools/apps/music/video, is skipped because only games have cover art).
+STEAM_GAME_TYPES = {"game", "demo", "mod"}
+
 
 def setup_logging(verbose=True):
     level = logging.DEBUG if verbose else logging.WARNING
@@ -68,19 +72,31 @@ def _get_steam_app_id(game_id, auth):
 
 def _get_steam_cdn_base(steam_app_id):
     url = f'https://store.steampowered.com/api/appdetails?appids={steam_app_id}'
-    logger.debug("Fetching Steam app details for app ID %d", steam_app_id)
-    r = requests.get(url)
-    if r.status_code != 200:
-        logger.warning("Steam store API returned %d for app ID %d", r.status_code, steam_app_id)
+    logger.debug("Fetching Steam app details for app ID %s", steam_app_id)
+    try:
+        r = requests.get(url, timeout=10)
+    except requests.RequestException as exc:
+        logger.warning("Steam store API request failed for app ID %s: %s", steam_app_id, exc)
         return None
-    data = r.json()
+    if r.status_code != 200:
+        logger.warning("Steam store API returned %d for app ID %s", r.status_code, steam_app_id)
+        return None
+    try:
+        data = r.json()
+    except ValueError as exc:
+        logger.warning("Steam store API returned invalid JSON for app ID %s: %s", steam_app_id, exc)
+        return None
     app_data = data.get(str(steam_app_id), {}).get("data")
     if not app_data:
-        logger.warning("No app data for Steam app ID %d", steam_app_id)
+        logger.warning("No app data for Steam app ID %s", steam_app_id)
+        return None
+    app_type = str(app_data.get("type", "")).lower()
+    if app_type and app_type not in STEAM_GAME_TYPES:
+        logger.debug("Skipping non-game app ID %s (type=%s)", steam_app_id, app_type)
         return None
     header_image = app_data.get("header_image")
     if not header_image:
-        logger.warning("No header_image for Steam app ID %d", steam_app_id)
+        logger.warning("No header_image for Steam app ID %s", steam_app_id)
         return None
     base = header_image.rsplit("/", 1)[0] + "/"
     logger.debug("Resolved Steam CDN base: %s", base)
@@ -97,13 +113,17 @@ def _download_steam_official(steam_app_id, asset_type, filepath):
     for filename in filenames:
         url = base + filename
         logger.debug("Trying Steam official %s from %s", asset_type, url)
-        r = requests.get(url)
+        try:
+            r = requests.get(url, timeout=10)
+        except requests.RequestException as exc:
+            logger.warning("Steam CDN request failed for %s: %s", url, exc)
+            continue
         if r.status_code == 200:
             with open(filepath, 'wb') as f:
                 f.write(r.content)
             return True
         logger.debug("Steam CDN returned %d for %s", r.status_code, url)
-    logger.warning("Steam CDN failed for %s (app ID %d) - all sources exhausted", asset_type, steam_app_id)
+    logger.warning("Steam CDN failed for %s (app ID %s) - all sources exhausted", asset_type, steam_app_id)
     return False
 
 
@@ -118,6 +138,36 @@ def _log_download_result(game_name, game_id, steam_app_id, asset_type, source, f
             'Game: "%s" (SGDB ID: %d) - using SGDB top %s -> %s',
             game_name, game_id, asset_type, filepath
         )
+
+
+def _download_first_grid(grids, asset_type, filepath):
+    """Download the first SteamGridDB grid URL to ``filepath``. Returns True on success."""
+    try:
+        url = grids["data"][0]["url"]
+    except (KeyError, IndexError):
+        logger.warning("No %s found", asset_type)
+        return False
+    logger.debug("Downloading %s from %s", asset_type, url)
+    r = requests.get(url)
+    with open(filepath, 'wb') as f:
+        f.write(r.content)
+    return True
+
+
+def download_steam_asset(appid, asset_type, filepath, verbose=True):
+    """Download official Steam CDN art for a Steam appid to ``filepath``.
+
+    We already know the appid, so we query the Steam store ``appdetails`` API to
+    resolve the CDN base (via :func:`_download_steam_official`) and download the
+    image directly from the Steam CDN -- no SteamGridDB needed.
+    """
+    if os.path.isfile(filepath):
+        logger.debug("%s already exists for appid %s, skipping", asset_type, appid)
+        return False
+    parent = os.path.dirname(filepath)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    return _download_steam_official(appid, asset_type, filepath)
 
 
 def download_asset(slug, auth, asset_type, dim, path, official_only=False, verbose=True):
@@ -162,16 +212,8 @@ def download_asset(slug, auth, asset_type, dim, path, official_only=False, verbo
         headers=auth
     ).json()
 
-    try:
-        url = grids["data"][0]["url"]
-    except (KeyError, IndexError):
-        logger.warning("No %s found for %s", asset_type, slug)
+    if not _download_first_grid(grids, asset_type, filepath):
         return False
-
-    logger.debug("Downloading %s from %s", asset_type, url)
-    r = requests.get(url)
-    with open(filepath, 'wb') as f:
-        f.write(r.content)
 
     _log_download_result(game_name, game_id, None, asset_type, "SGDB", filepath)
     return True
