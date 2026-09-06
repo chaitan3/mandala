@@ -2,10 +2,14 @@
 
 import os
 import re
+import json
+import time
+import base64
 import argparse
 import logging
 import sqlite3
 import threading
+import urllib.parse
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory, send_file, render_template_string, abort
@@ -358,6 +362,195 @@ def _build_all_games(conn, name_filter=None):
     ]
     result.extend(steam)
     return result
+
+
+# --- External metadata (HowLongToBeat / OpenCritic), cached in memory ---------
+
+_meta_cache = {}          # normalized name -> data dict
+_meta_inflight = set()    # normalized names currently being fetched (dedup)
+_hltb_search_url = None   # HLTB's search endpoint, discovered from its JS (cached)
+
+# OpenCritic's public client API key (as embedded in the opencritic.com SPA).
+_OPCRITIC_API_KEY = "GkAFGoQOVHzhQzZIuXkh9pe94AlYH2yt"
+_OPCRITIC_BASE = "https://api.opencritic.com"
+_OPCRITIC_AUTH = "Bearer " + base64.b64encode(_OPCRITIC_API_KEY.encode()).decode()
+
+_HLTB_BASE = "https://howlongtobeat.com/"
+_HLTB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+_HLTB_HEADERS = {"User-Agent": _HLTB_UA, "Referer": _HLTB_BASE}
+
+
+def _hltb_find_search_url():
+    """Discover HLTB's search endpoint from its Next.js bundles (cached)."""
+    global _hltb_search_url
+    if _hltb_search_url:
+        return _hltb_search_url
+    try:
+        import requests
+        r = requests.get(_HLTB_BASE, headers=_HLTB_HEADERS, timeout=15)
+        r.raise_for_status()
+    except Exception:  # noqa: BLE001
+        return None
+    for m in re.finditer(r'src="([^"]*_next/static/chunks/[^"]*\.js)"', r.text):
+        try:
+            s = requests.get(_HLTB_BASE + m.group(1).lstrip("/"),
+                             headers=_HLTB_HEADERS, timeout=15).text
+        except Exception:  # noqa: BLE001
+            continue
+        fm = re.search(
+            r'fetch\s*\(\s*["\']/api/([a-zA-Z0-9_/]+)[^"\']*["\']\s*,\s*{[^}]*method:\s*["\']POST["\'][^}]*}',
+            s, re.S,
+        )
+        if fm:
+            _hltb_search_url = "/api/" + fm.group(1).rstrip("/")
+            break
+    return _hltb_search_url
+
+
+def _hltb_lookup(name):
+    """Return {main, mainPlus, url} from HowLongToBeat, or None."""
+    search_url = _hltb_find_search_url()
+    if not search_url:
+        return None
+    try:
+        import requests
+        init = requests.get(
+            _HLTB_BASE + search_url.lstrip("/") + "/init",
+            params={"t": int(time.time() * 1000)},
+            headers=_HLTB_HEADERS, timeout=15,
+        ).json()
+    except Exception:  # noqa: BLE001
+        return None
+    token = init.get("token")
+    hpkey = init.get("hpKey")
+    hpval = init.get("hpVal")
+    if not token:
+        return None
+    payload = {
+        "searchType": "games",
+        "searchTerms": name.split(),
+        "searchPage": 1,
+        "size": 20,
+        "searchOptions": {
+            "games": {
+                "userId": 0, "platform": "", "sortCategory": "popular",
+                "rangeCategory": "main", "rangeTime": {"min": 0, "max": 0},
+                "gameplay": {"perspective": "", "flow": "", "genre": "", "difficulty": ""},
+                "rangeYear": {"max": "", "min": ""}, "modifier": "",
+            },
+            "users": {"sortCategory": "postcount"},
+            "lists": {"sortCategory": "follows"},
+            "filter": "", "sort": 0, "randomizer": 0,
+        },
+        "useCache": True,
+    }
+    # HLTB's anti-bot hp token must also be present as a top-level body field.
+    payload[hpkey] = hpval
+    hdr = dict(_HLTB_HEADERS)
+    hdr.update({
+        "Origin": _HLTB_BASE, "Content-Type": "application/json", "Accept": "*/*",
+        "x-auth-token": token, "x-hp-key": hpkey, "x-hp-val": hpval,
+    })
+    try:
+        resp = requests.post(_HLTB_BASE + search_url.lstrip("/"),
+                             headers=hdr, data=json.dumps(payload), timeout=20)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        return None
+    results = data.get("data") or []
+    if not results:
+        return None
+    best = results[0]
+    main = best.get("comp_main")
+    main_plus = best.get("comp_plus")
+    gid = best.get("game_id")
+    if main is None or main_plus is None:
+        return None
+    return {
+        "main": round(main / 3600, 2),
+        "mainPlus": round(main_plus / 3600, 2),
+        "url": f"https://howlongtobeat.com/game/{gid}",
+    }
+
+
+def _slugify(name):
+    s = re.sub(r"[^0-9a-zA-Z]+", "-", name.lower())
+    return re.sub(r"-+", "-", s).strip("-")
+
+
+def _opencritic_lookup(name):
+    """Return {score, url} from OpenCritic, or None."""
+    try:
+        import requests
+        r = requests.get(
+            _OPCRITIC_BASE + "/api/game/search?criteria=" + urllib.parse.quote(name),
+            headers={"Authorization": _OPCRITIC_AUTH, "Accept": "application/json"},
+            timeout=15,
+        )
+        results = r.json()
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(results, list) or not results:
+        return None
+    best = min(results, key=lambda x: x.get("dist", 1))
+    gid = best.get("id")
+    if not gid:
+        return None
+    try:
+        d = requests.get(
+            f"{_OPCRITIC_BASE}/api/game/{gid}",
+            headers={"Authorization": _OPCRITIC_AUTH, "Accept": "application/json"},
+            timeout=15,
+        ).json()
+    except Exception:  # noqa: BLE001
+        return None
+    score = d.get("topCriticScore")
+    if score is None:
+        return None
+    slug = _slugify(d.get("name") or best.get("name") or name)
+    return {"score": round(score), "url": f"https://opencritic.com/game/{gid}/{slug}"}
+
+
+def _fetch_game_meta(norm, name):
+    """Fetch HLTB + OpenCritic for a game and cache the result (background thread)."""
+    data = {"main": None, "mainPlus": None, "hltbUrl": None,
+            "opencritic": None, "opencriticUrl": None}
+    try:
+        hltb = _hltb_lookup(name)
+        if hltb:
+            data["main"] = hltb.get("main")
+            data["mainPlus"] = hltb.get("mainPlus")
+            data["hltbUrl"] = hltb.get("url")
+    except Exception:  # noqa: BLE001
+        logger.exception("HowLongToBeat lookup failed for %s", name)
+    try:
+        oc = _opencritic_lookup(name)
+        if oc:
+            data["opencritic"] = oc.get("score")
+            data["opencriticUrl"] = oc.get("url")
+    except Exception:  # noqa: BLE001
+        logger.exception("OpenCritic lookup failed for %s", name)
+    _meta_cache[norm] = data
+    _meta_inflight.discard(norm)
+
+
+@app.route("/api/meta")
+def api_meta():
+    """Return cached HLTB/OpenCritic meta for a game, or kick off an async fetch."""
+    name = (request.args.get("name") or "").strip()
+    key = (request.args.get("key") or "").strip()
+    if not name:
+        return jsonify({"status": "ready", "data": {}})
+    norm = _norm_name(name)
+    if norm in _meta_cache:
+        return jsonify({"status": "ready", "data": _meta_cache[norm]})
+    if norm not in _meta_inflight:
+        _meta_inflight.add(norm)
+        threading.Thread(target=_fetch_game_meta, args=(norm, name), daemon=True).start()
+    return jsonify({"status": "pending"})
 
 
 @app.route("/api/games")
@@ -828,6 +1021,8 @@ aside li button.active { background: var(--accent); color: #fff; }
 #detail .year { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
 #detail .row { display: flex; justify-content: space-between; padding: 9px 0; border-top: 1px solid var(--border); font-size: 14px; }
 #detail .row .k { color: var(--muted); }
+#detail .row a { color: var(--accent); text-decoration: none; }
+#detail .row a:hover { text-decoration: underline; }
 #empty { text-align: center; color: var(--muted); padding: 60px 0; grid-column: 1 / -1; }
 @media (max-width: 900px) {
     html, body { overflow-x: hidden; }
@@ -1128,10 +1323,56 @@ function selectGame(i, card) {
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
         <div class="row"><span class="k">Size</span><span>${g.size || '—'}</span></div>
         <div class="row"><span class="k">Completed</span><span>${g.completedAt || 'No'}</span></div>
+        <div class="row"><span class="k">HLTB Main</span><span id="hltb-main">…</span></div>
+        <div class="row"><span class="k">HLTB Main + Sides</span><span id="hltb-plus">…</span></div>
+        <div class="row"><span class="k">OpenCritic</span><span id="oc-score">…</span></div>
         <button id="edit-btn">✏️ Edit</button>`;
     document.getElementById('detail-close').addEventListener('click', closeDetail);
     document.getElementById('edit-btn').addEventListener('click', openEditModal);
+    loadMeta(g);
     if (isMobile()) openDetail();
+}
+
+function fmtHours(h) {
+    if (h == null) return '—';
+    const hrs = Math.floor(h);
+    const mins = Math.round((h - hrs) * 60);
+    if (hrs === 0) return mins ? `${mins} min` : '0 h';
+    return mins ? `${hrs} h ${mins} m` : `${hrs} h`;
+}
+
+function renderMeta(d) {
+    const mainEl = document.getElementById('hltb-main');
+    const plusEl = document.getElementById('hltb-plus');
+    const ocEl = document.getElementById('oc-score');
+    if (!mainEl) return;
+    mainEl.innerHTML = (d.main != null && d.hltbUrl)
+        ? `<a href="${esc(d.hltbUrl)}" target="_blank" rel="noopener">${fmtHours(d.main)}</a>` : '—';
+    plusEl.innerHTML = (d.mainPlus != null && d.hltbUrl)
+        ? `<a href="${esc(d.hltbUrl)}" target="_blank" rel="noopener">${fmtHours(d.mainPlus)}</a>` : '—';
+    ocEl.innerHTML = (d.opencritic != null && d.opencriticUrl)
+        ? `<a href="${esc(d.opencriticUrl)}" target="_blank" rel="noopener">${d.opencritic}</a>` : '—';
+}
+
+async function loadMeta(g) {
+    const url = `/api/meta?key=${encodeURIComponent(g.key)}&name=${encodeURIComponent(g.name || '')}`;
+    for (let tries = 0; tries < 20; tries++) {
+        // Abort if the user has selected a different game.
+        if (!currentGame || currentGame.key !== g.key || currentGame.source !== g.source) return;
+        let data;
+        try {
+            const res = await fetch(url);
+            data = await res.json();
+        } catch (e) {
+            return;
+        }
+        if (data.status === 'ready') {
+            renderMeta(data.data || {});
+            return;
+        }
+        await new Promise(r => setTimeout(r, 1500));
+    }
+    renderMeta({});
 }
 
 function esc(s) {
