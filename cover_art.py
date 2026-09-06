@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import argparse
 import logging
@@ -103,6 +104,25 @@ def _get_steam_cdn_base(steam_app_id):
     return base
 
 
+def _last_path_segment(base):
+    """Return the last non-empty path segment of a URL base (ignoring trailing /)."""
+    return base.rstrip("/").rsplit("/", 1)[-1]
+
+
+# Steam CDN content-hash folders are long hex strings (e.g. 40-char SHA-1).
+_HASH_RE = re.compile(r'^[0-9a-fA-F]{16,}$')
+
+
+def _base_has_hash_last_folder(base):
+    """Whether a CDN base URL has a content hash as its last path segment."""
+    return bool(_HASH_RE.match(_last_path_segment(base)))
+
+
+def _parent_base(base):
+    """Return the parent directory of a URL base (strip its last path segment)."""
+    return base.rstrip("/").rsplit("/", 1)[0] + "/"
+
+
 def _download_steam_official(steam_app_id, asset_type, filepath):
     filenames = STEAM_CDN_FILES.get(asset_type)
     if not filenames:
@@ -110,19 +130,28 @@ def _download_steam_official(steam_app_id, asset_type, filepath):
     base = _get_steam_cdn_base(steam_app_id)
     if not base:
         return False
-    for filename in filenames:
-        url = base + filename
-        logger.debug("Trying Steam official %s from %s", asset_type, url)
-        try:
-            r = requests.get(url, timeout=10)
-        except requests.RequestException as exc:
-            logger.warning("Steam CDN request failed for %s: %s", url, exc)
-            continue
-        if r.status_code == 200:
-            with open(filepath, 'wb') as f:
-                f.write(r.content)
-            return True
-        logger.debug("Steam CDN returned %d for %s", r.status_code, url)
+    bases = [base]
+    # Some CDN bases include a content-hash folder (e.g. .../<appid>/<hash>/).
+    # If nothing is found there, also try the parent folder (the appid directory).
+    if _base_has_hash_last_folder(base):
+        parent = _parent_base(base)
+        if parent != base:
+            bases.append(parent)
+            logger.debug("Steam CDN base has a hash folder; also trying parent %s", parent)
+    for b in bases:
+        for filename in filenames:
+            url = b + filename
+            logger.debug("Trying Steam official %s from %s", asset_type, url)
+            try:
+                r = requests.get(url, timeout=10)
+            except requests.RequestException as exc:
+                logger.warning("Steam CDN request failed for %s: %s", url, exc)
+                continue
+            if r.status_code == 200:
+                with open(filepath, 'wb') as f:
+                    f.write(r.content)
+                return True
+            logger.debug("Steam CDN returned %d for %s", r.status_code, url)
     logger.warning("Steam CDN failed for %s (app ID %s) - all sources exhausted", asset_type, steam_app_id)
     return False
 
