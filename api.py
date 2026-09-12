@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""JSON API and asset routes (Flask blueprint)."""
+
+import os
+import logging
+import sqlite3
+from pathlib import Path
+
+from flask import Blueprint, jsonify, request, send_from_directory, send_file, abort
+
+import config as cfg
+import library
+import metadata
+import assets
+import lutris_source
+import steam_source
+import emulator_source
+
+logger = logging.getLogger(__name__)
+
+bp = Blueprint("api", __name__)
+
+
+# --- Metadata ---------------------------------------------------------------
+
+@bp.route("/api/meta")
+def api_meta():
+    """Return cached HLTB/OpenCritic meta for a game, or kick off an async fetch."""
+    return jsonify(metadata.lookup(request.args.get("name")))
+
+
+# --- Games ------------------------------------------------------------------
+
+@bp.route("/api/games")
+def api_games():
+    name_filter = request.args.get("q") or None
+    category = request.args.get("category") or None
+    if category == "all":
+        category = None
+
+    games = library.query(name_filter, category)
+    if games is None:
+        return jsonify({"error": "Lutris database not found"}, 404)
+    return jsonify(games)
+
+
+@bp.route("/api/games/<slug>", methods=["POST"])
+def api_update_game(slug):
+    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+        return jsonify({"error": "Lutris database not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    lastplayed = data.get("lastplayed")
+    playtime = data.get("playtime")
+    has_completed = "completed_at" in data
+    completed_at = data.get("completed_at")
+
+    # Validate inputs
+    if lastplayed is not None:
+        try:
+            lastplayed = int(lastplayed)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid lastplayed value"}), 400
+    if playtime is not None:
+        try:
+            playtime = float(playtime)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid playtime value"}), 400
+        if playtime < 0:
+            return jsonify({"error": "playtime cannot be negative"}), 400
+    if has_completed and completed_at is not None:
+        try:
+            completed_at = int(completed_at)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid completed_at value"}), 400
+
+    if lastplayed is None and playtime is None and not has_completed:
+        return jsonify({"error": "No fields to update"}), 400
+
+    conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT id FROM games WHERE slug = ?", (slug,)).fetchone()
+        if row is None:
+            conn.close()
+            return jsonify({"error": "Game not found"}), 404
+        game_id = row["id"]
+
+        sets = []
+        params = []
+        if lastplayed is not None:
+            sets.append("lastplayed = ?")
+            params.append(lastplayed)
+        if playtime is not None:
+            sets.append("playtime = ?")
+            params.append(playtime)
+        if sets:
+            params.append(slug)
+            conn.execute("UPDATE games SET " + ", ".join(sets) + " WHERE slug = ?", params)
+
+        if has_completed:
+            lutris_source.ensure_extra_table(conn)
+            conn.execute(
+                "INSERT INTO game_extra (game_id, completed_at) VALUES (?, ?) "
+                "ON CONFLICT(game_id) DO UPDATE SET completed_at = excluded.completed_at",
+                (game_id, completed_at),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    library.invalidate()
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/steam/<appid>", methods=["POST"])
+def api_update_steam(appid):
+    """Update Steam-only override fields (currently completed_at)."""
+    data = request.get_json(silent=True) or {}
+    completed_at = data.get("completed_at")
+    if completed_at is not None:
+        try:
+            completed_at = int(completed_at)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid completed_at value"}), 400
+
+    try:
+        steam_source.set_completed(appid, completed_at)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Failed to update Steam game %s", appid)
+        return jsonify({"error": str(exc)}), 500
+    library.set_completed("steam", appid, completed_at)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/emulator/<key>", methods=["POST"])
+def api_update_emulator(key):
+    """Update emulator-only override fields (currently completed_at)."""
+    data = request.get_json(silent=True) or {}
+    completed_at = data.get("completed_at")
+    if completed_at is not None:
+        try:
+            completed_at = int(completed_at)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid completed_at value"}), 400
+
+    try:
+        emulator_source.set_completed(key, completed_at)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Failed to update emulator game %s", key)
+        return jsonify({"error": str(exc)}), 500
+    library.set_completed("emulator", key, completed_at)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/games/add", methods=["POST"])
+def api_add_game():
+    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+        return jsonify({"error": "Lutris database not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    exe_rel = (data.get("exe") or "").strip()
+    category = (data.get("category") or "").strip() or cfg.DEFAULT_CATEGORY
+
+    if not name:
+        return jsonify({"error": "Name is required"}), 400
+    if not exe_rel:
+        return jsonify({"error": "Executable path is required"}), 400
+
+    root = lutris_source.games_root()
+    # Resolve the relative exe path against the games root directory
+    exe = os.path.join(str(root), exe_rel)
+
+    conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+    cur = conn.cursor()
+    game_id = None
+    try:
+        slug, added = lutris_source.add_game(
+            conn, cur, game_name=name, exe=exe, category=category,
+            yml_dir=cfg.LUTRIS_YML_DIR,
+        )
+        if added:
+            row = conn.execute("SELECT id FROM games WHERE slug = ?", (slug,)).fetchone()
+            game_id = row[0] if row else None
+            if game_id is not None:
+                lutris_source.ensure_extra_table(conn)
+                conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        conn.close()
+        logger.exception("Failed to add game")
+        return jsonify({"error": str(exc)}), 500
+    conn.close()
+
+    if not added:
+        return jsonify({"error": f"A game with slug '{slug}' already exists"}), 409
+
+    # Compute the game's size in the background (does not block the response).
+    if game_id is not None:
+        lutris_source.compute_size_async(game_id, exe_rel)
+
+    library.invalidate()
+    return jsonify({"ok": True, "slug": slug, "name": name, "exe": exe_rel})
+
+
+@bp.route("/api/paths")
+def api_paths():
+    """Autocomplete relative paths under the games root directory.
+
+    Only directories and *.exe files are suggested.
+    """
+    q = request.args.get("q", "").strip()
+    root = lutris_source.games_root()
+    base, sep, partial = q.rpartition("/")
+    search_dir = root if not base else root / base
+    partial = partial or ""
+    results = []
+
+    if search_dir.is_dir():
+        try:
+            with os.scandir(search_dir) as it:
+                for entry in it:
+                    if entry.name.startswith("."):
+                        continue
+                    if partial and not entry.name.startswith(partial):
+                        continue
+                    rel = (Path(base) / entry.name).as_posix() if base else entry.name
+                    if entry.is_dir():
+                        results.append(rel + "/")
+                    elif entry.name.lower().endswith(".exe"):
+                        results.append(rel)
+        except PermissionError:
+            pass
+        except OSError:
+            pass
+
+    # Directories first, then files, case-insensitive
+    results.sort(key=lambda r: (not r.endswith("/"), r.lower()))
+    return jsonify(results[:50])
+
+
+@bp.route("/api/categories")
+def api_categories():
+    games = library.get_all()
+    if games is None:
+        return jsonify({"error": "Lutris database not found"}, 404)
+
+    counts = {}
+    for g in games:
+        for c in g["categories"]:
+            counts[c] = counts.get(c, 0) + 1
+
+    cats = [{"name": n, "count": c}
+            for n, c in sorted(counts.items(), key=lambda x: x[0].lower())]
+    return jsonify({"categories": cats, "total": len(games)})
+
+
+# --- Assets -----------------------------------------------------------------
+
+@bp.route("/assets/<asset_type>/<slug>")
+def asset(asset_type, slug):
+    if asset_type not in ("cover", "banner"):
+        abort(404)
+    source = request.args.get("source", "lutris")
+    safe = Path(slug).name
+
+    if source == "steam":
+        path = assets.steam(safe, asset_type)
+    elif source == "emulator":
+        name = request.args.get("name") or safe
+        path = assets.emulator(safe, asset_type, name)
+    else:
+        path = assets.lutris(safe, asset_type)
+
+    if path:
+        return send_file(path)
+    return send_from_directory("static", f"placeholder_{asset_type}.svg")

@@ -12,8 +12,133 @@ from pathlib import Path
 
 import config as cfg
 import cover_art
+import util
 
 logger = logging.getLogger(__name__)
+
+
+# --- Lutris library reading / serving ---------------------------------------
+
+def connect_db():
+    """Open the Lutris database read-only, or return None if it doesn't exist."""
+    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+        return None
+    conn = sqlite3.connect(f"file:{cfg.LUTRIS_DATABASE}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def games_root():
+    """Directory that relative exe paths are resolved against."""
+    return Path(cfg.GAMES_LIST).parents[0]
+
+
+def get_games(conn, name_filter=None, category=None, hidden=False):
+    """Return a list of games, optionally filtered by search name and category."""
+    where = []
+    params = []
+
+    if util.column_exists(conn, "games", "hidden"):
+        where.append("g.hidden = ?")
+        params.append(1 if hidden else 0)
+
+    if name_filter:
+        where.append("g.name LIKE ?")
+        params.append(f"%{name_filter}%")
+
+    join = ""
+    if category is not None:
+        join = ("JOIN games_categories gc ON gc.game_id = g.id "
+                "JOIN categories c ON c.id = gc.category_id")
+        where.append("c.name = ?")
+        params.append(category)
+
+    extra_join = ""
+    extra_cols = ", NULL AS size_bytes, NULL AS completed_at"
+    if util.table_exists(conn, "game_extra"):
+        extra_join = " LEFT JOIN game_extra ge ON ge.game_id = g.id"
+        extra_cols = ", ge.size_bytes, ge.completed_at"
+
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    sql = ("SELECT g.id, g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform, "
+           "g.service, g.service_id"
+           "{extra_cols} "
+           "FROM games g {join}{extra_join}{where} ORDER BY g.name COLLATE NOCASE").format(
+        join=join, extra_join=extra_join, extra_cols=extra_cols, where=where_sql)
+
+    rows = conn.execute(sql, params).fetchall()
+    return rows
+
+
+def lutris_dict(g):
+    """Map a Lutris games row to the normalized game dict."""
+    return {
+        "source": "lutris",
+        "key": g["slug"],
+        "slug": g["slug"],
+        "name": g["name"],
+        "playtime": util.parse_playtime(g["playtime"]),
+        "playtimeRaw": g["playtime"],
+        "lastplayed": util.parse_lastplayed(g["lastplayed"]),
+        "lastplayedRaw": g["lastplayed"],
+        "size": util.parse_size(g["size_bytes"]),
+        "sizeBytes": g["size_bytes"],
+        "completedAt": util.parse_lastplayed(g["completed_at"]),
+        "completedAtRaw": g["completed_at"],
+        "year": g["year"],
+        "platform": g["platform"],
+        "service_id": g["service_id"],
+        "categories": [],
+    }
+
+
+def category_names(conn):
+    rows = conn.execute("SELECT name FROM categories").fetchall()
+    return [r["name"] for r in rows]
+
+
+def load_lutris_games(conn, name_filter=None):
+    """Return Lutris game dicts, each with a populated 'categories' list."""
+    rows = get_games(conn, name_filter=name_filter)
+    cats_by_game = {}
+    for r in conn.execute(
+        "SELECT gc.game_id, c.name FROM games_categories gc "
+        "JOIN categories c ON c.id = gc.category_id"
+    ):
+        cats_by_game.setdefault(r["game_id"], []).append(r["name"])
+    result = []
+    for g in rows:
+        d = lutris_dict(g)
+        d["categories"] = cats_by_game.get(g["id"], [])
+        result.append(d)
+    return result
+
+
+def compute_size_async(game_id, exe_rel):
+    """Compute a game's size in a background thread and store it in game_extra."""
+    def worker():
+        try:
+            root_dir = _root_from_exe_rel(exe_rel, games_root())
+            if root_dir is None:
+                logger.warning("Could not locate game root folder for %s", exe_rel)
+                return
+            size = _dir_size(root_dir)
+            conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+            try:
+                ensure_extra_table(conn)
+                conn.execute(
+                    "INSERT INTO game_extra (game_id, size_bytes) VALUES (?, ?) "
+                    "ON CONFLICT(game_id) DO UPDATE SET size_bytes = excluded.size_bytes",
+                    (game_id, size),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            logger.info("Computed size for game %s: %s bytes", game_id, size)
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to compute size for game %s", game_id)
+    threading.Thread(target=worker, daemon=True).start()
+
 
 def setup_logging(verbose=True):
     level = logging.DEBUG if verbose else logging.INFO

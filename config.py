@@ -36,5 +36,9 @@ BANNER_PATH = os.path.expanduser("~/.local/share/lutris/banners/")
 
 USE_STEAM_OFFICIAL_ART = True
 
+# How long the merged Lutris+Steam+emulator list is reused before a background
+# refresh is triggered (seconds). Writes made by the app invalidate immediately.
+LIBRARY_CACHE_TTL = 30
+
 LOG_LEVEL = "INFO"
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
