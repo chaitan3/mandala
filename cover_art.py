@@ -3,8 +3,10 @@ import re
 import sys
 import argparse
 import logging
-import requests
 import sqlite3
+import urllib.parse
+
+import requests
 
 import config as cfg
 
@@ -197,6 +199,44 @@ def download_steam_asset(appid, asset_type, filepath, verbose=True):
     if parent:
         os.makedirs(parent, exist_ok=True)
     return _download_steam_official(appid, asset_type, filepath)
+
+
+def download_sgdb_asset(name, asset_type, filepath, auth=None, search_name=None):
+    """Download SteamGridDB art for a name directly to ``filepath``.
+
+    Unlike :func:`download_asset` this searches by display name and stores to an
+    explicit path (no Lutris slug needed). Used for emulator games, which have no
+    official art source.
+    """
+    if os.path.isfile(filepath):
+        logger.debug("%s already exists for %s, skipping", asset_type, name)
+        return False
+    if auth is None:
+        auth = get_api_key()
+    if not auth:
+        logger.warning("No SteamGridDB API key found, skipping %s", asset_type)
+        return False
+    parent = os.path.dirname(filepath)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    query = urllib.parse.quote(search_name or name)
+    game_info = search_game(query, auth)
+    if not game_info:
+        logger.warning("Could not find %s for %s", asset_type, name)
+        return False
+
+    game_id = game_info["id"]
+    dim = cfg.COVER_DIM if asset_type == "Cover" else cfg.BANNER_DIM
+    grids = requests.get(
+        'https://www.steamgriddb.com/api/v2/grids/game/' + str(game_id) + '?dimensions=' + dim,
+        headers=auth,
+    ).json()
+    if not _download_first_grid(grids, asset_type, filepath):
+        return False
+    logger.info('Game: "%s" (SGDB ID: %d) - using SGDB top %s -> %s',
+                game_info.get("name", name), game_id, asset_type, filepath)
+    return True
 
 
 def download_asset(slug, auth, asset_type, dim, path, official_only=False, verbose=True):

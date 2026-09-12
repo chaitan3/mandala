@@ -66,7 +66,7 @@ def _fetch_cover_art(slug):
 
 def add_game(conn, cur, game_name=None, exe=None, category=cfg.DEFAULT_CATEGORY,
              yml_dir=cfg.LUTRIS_YML_DIR, fetch_cover=True, logger=logger):
-    """Add a single game to the Lutris database, mirroring batch_add's logic.
+    """Add a single game to the Lutris database, mirroring Lutris's own import logic.
 
     Args:
         conn: sqlite3 connection (writable).

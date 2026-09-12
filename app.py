@@ -15,14 +15,15 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory, send_file, render_template_string, abort
 
 import config as cfg
-import batch_add
+import lutris_source
 import steam_source
+import emulator_source
 
 logger = logging.getLogger(__name__)
 
 
 def games_root():
-    """Directory that relative exe paths are resolved against (mirrors batch_add)."""
+    """Directory that relative exe paths are resolved against (mirrors lutris_source)."""
     return Path(cfg.GAMES_LIST).parents[0]
 
 
@@ -350,17 +351,51 @@ def _load_steam_games(name_filter=None, lutris_cats=None):
     return out
 
 
+def _load_emulator_games(name_filter=None):
+    """Return emulator game dicts (category = console) from the ROM tree."""
+    if not emulator_source.emulator_available():
+        return []
+    games = emulator_source.list_games(cfg.EMULATOR_ROOT)
+    out = []
+    for g in games:
+        if name_filter and name_filter.lower() not in (g.get("name") or "").lower():
+            continue
+        # Sizes are computed lazily in the background and cached in emulators.db.
+        if g.get("size_bytes") is None:
+            emulator_source.ensure_size_async(g["key"], g["path"])
+        out.append({
+            "source": "emulator",
+            "key": g["key"],
+            "name": g.get("name"),
+            "console": g.get("console"),
+            "platform": "Emulator",
+            "playtime": None,
+            "playtimeRaw": None,
+            "lastplayed": None,
+            "lastplayedRaw": None,
+            "size": _parse_size(g.get("size_bytes")),
+            "sizeBytes": g.get("size_bytes"),
+            "completedAt": _parse_lastplayed(g.get("completed_at")),
+            "completedAtRaw": g.get("completed_at"),
+            "year": None,
+            "categories": g.get("categories") or [],
+        })
+    return out
+
+
 def _build_all_games(conn, name_filter=None):
-    """Combined Lutris + Steam games (Steam wins on conflict), each with categories."""
+    """Combined Lutris + Steam + emulator games (Steam wins on conflict)."""
     lutris_cats = _lutris_category_names(conn)
     lutris = _load_lutris_games(conn, name_filter)
     steam = _load_steam_games(name_filter, lutris_cats)
+    emulator = _load_emulator_games(name_filter)
     steam_appids = {g["appid"] for g in steam}
     result = [
         g for g in lutris
         if not (g.get("service_id") and str(g["service_id"]) in steam_appids)
     ]
     result.extend(steam)
+    result.extend(emulator)
     return result
 
 
@@ -660,6 +695,25 @@ def api_update_steam(appid):
     return jsonify({"ok": True})
 
 
+@app.route("/api/emulator/<key>", methods=["POST"])
+def api_update_emulator(key):
+    """Update emulator-only override fields (currently completed_at)."""
+    data = request.get_json(silent=True) or {}
+    completed_at = data.get("completed_at")
+    if completed_at is not None:
+        try:
+            completed_at = int(completed_at)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid completed_at value"}), 400
+
+    try:
+        emulator_source.set_completed(key, completed_at)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Failed to update emulator game %s", key)
+        return jsonify({"error": str(exc)}), 500
+    return jsonify({"ok": True})
+
+
 @app.route("/api/games/add", methods=["POST"])
 def api_add_game():
     if not os.path.isfile(cfg.LUTRIS_DATABASE):
@@ -683,7 +737,7 @@ def api_add_game():
     cur = conn.cursor()
     game_id = None
     try:
-        slug, added = batch_add.add_game(
+        slug, added = lutris_source.add_game(
             conn, cur, game_name=name, exe=exe, category=category,
             yml_dir=cfg.LUTRIS_YML_DIR,
         )
@@ -786,6 +840,17 @@ def asset(asset_type, slug):
         # Not cached yet: kick off a background download for this appid.
         steam_source.ensure_steam_art_async(cfg.STEAM_ROOT, safe, kind)
         return send_from_directory("static", f"placeholder_{fallback}.svg")
+
+    # Emulator artwork: SteamGridDB by name, cached under emulatorcache/<key>/.
+    if source == "emulator":
+        if asset_type not in ("cover", "banner"):
+            abort(404)
+        art = emulator_source.find_emulator_art(safe, asset_type)
+        if art:
+            return send_file(art)
+        name = request.args.get("name") or safe
+        emulator_source.ensure_emulator_art_async(safe, name, asset_type)
+        return send_from_directory("static", f"placeholder_{asset_type}.svg")
 
     if asset_type == "cover":
         path = cfg.COVER_PATH
@@ -1009,6 +1074,8 @@ aside li button.active { background: var(--accent); color: #fff; }
     position: absolute; top: 8px; right: 8px; margin: 0;
     background: rgba(0,0,0,.7); border: 1px solid #66c0f4;
 }
+.badge.emulator { background: #1f2d18; color: #9ede73; }
+.card .badge.emulator { border-color: #9ede73; }
 #detail {
     width: 280px; background: var(--panel); border-left: 1px solid var(--border);
     padding: 20px; overflow-y: auto; flex-shrink: 0;
@@ -1227,8 +1294,12 @@ overlay.addEventListener('click', () => { closeSidebar(); closeDetail(); });
 
 function assetUrl(g, view) {
     const type = view === 'cover' ? 'cover' : 'banner';
-    const q = g.source === 'steam' ? '?source=steam' : '';
-    return `/assets/${type}/${g.key}${q}`;
+    if (g.source === 'steam') return `/assets/${type}/${g.key}?source=steam`;
+    if (g.source === 'emulator') {
+        const nm = encodeURIComponent(g.name || '');
+        return `/assets/${type}/${g.key}?source=emulator&name=${nm}`;
+    }
+    return `/assets/${type}/${g.key}`;
 }
 
 async function loadCategories() {
@@ -1299,8 +1370,11 @@ function render() {
         const card = document.createElement('div');
         card.className = 'card';
         card.dataset.index = i;
+        const badge = g.source === 'steam'
+            ? '<div class="badge steam">Steam</div>'
+            : (g.source === 'emulator' ? `<div class="badge emulator">${esc(g.console || 'Emulator')}</div>` : '');
         card.innerHTML = `<img loading="lazy" src="${assetUrl(g, state.view)}" alt="${esc(g.name)}">` +
-            (g.source === 'steam' ? `<div class="badge steam">Steam</div>` : '') +
+            badge +
             `<div class="name">${esc(g.name)}</div>`;
         card.addEventListener('click', () => selectGame(i, card));
         grid.appendChild(card);
@@ -1318,7 +1392,7 @@ function selectGame(i, card) {
             <button id="detail-close" aria-label="Close details">✕</button>
         </div>
         <img class="thumb" src="${assetUrl(g, 'cover')}" alt="${esc(g.name)}">
-        <div class="year">${g.source === 'steam' ? '<span class="badge steam">Steam</span>' : ''}${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
+        <div class="year">${g.source === 'steam' ? '<span class="badge steam">Steam</span>' : (g.source === 'emulator' ? `<span class="badge emulator">${esc(g.console || 'Emulator')}</span>` : '')}${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
         <div class="row"><span class="k">Last played</span><span>${g.lastplayed || 'Never'}</span></div>
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
         <div class="row"><span class="k">Size</span><span>${g.size || '—'}</span></div>
@@ -1403,15 +1477,17 @@ function toDateInput(ts) {
 
 function openEditModal() {
     if (!currentGame) return;
-    const isSteam = currentGame.source === 'steam';
-    document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name + (isSteam ? ' (Steam)' : '');
+    const readOnly = currentGame.source === 'steam' || currentGame.source === 'emulator';
+    const suffix = currentGame.source === 'steam' ? ' (Steam)'
+        : (currentGame.source === 'emulator' ? ' (Emulator)' : '');
+    document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name + suffix;
     editLastplayed.value = toLocalInput(currentGame.lastplayedRaw);
-    editLastplayed.disabled = isSteam;
+    editLastplayed.disabled = readOnly;
     const totalMin = Math.round(Number(currentGame.playtimeRaw) || 0);
     editHours.value = Math.floor(totalMin / 60);
-    editHours.disabled = isSteam;
+    editHours.disabled = readOnly;
     editMins.value = totalMin % 60;
-    editMins.disabled = isSteam;
+    editMins.disabled = readOnly;
     editCompleted.value = toDateInput(currentGame.completedAtRaw);
     editModal.classList.add('show');
 }
@@ -1424,13 +1500,13 @@ editModal.addEventListener('click', e => { if (e.target === editModal) closeEdit
 document.getElementById('editCancel').addEventListener('click', closeEditModal);
 document.getElementById('editSave').addEventListener('click', async () => {
     if (!currentGame) return;
-    const isSteam = currentGame.source === 'steam';
     const completed_at = editCompleted.value
         ? Math.floor(new Date(editCompleted.value + 'T00:00:00').getTime() / 1000)
         : null;
     let url, body;
-    if (isSteam) {
-        url = '/api/steam/' + encodeURIComponent(currentGame.key);
+    if (currentGame.source === 'steam' || currentGame.source === 'emulator') {
+        const base = currentGame.source === 'steam' ? '/api/steam/' : '/api/emulator/';
+        url = base + encodeURIComponent(currentGame.key);
         body = JSON.stringify({ completed_at });
     } else {
         const lastplayed = editLastplayed.value ? Math.floor(new Date(editLastplayed.value).getTime() / 1000) : 0;

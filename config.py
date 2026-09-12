@@ -14,6 +14,16 @@ STEAM_EXTRA_DB = os.path.join(os.path.dirname(LUTRIS_DATABASE), "steam.db")
 # Cache for downloaded Steam cover/banner art, mirroring the appcache/librarycache layout.
 STEAM_CACHE_DIR = os.path.join(os.path.dirname(STEAM_EXTRA_DB), "steamcache")
 
+# Emulator ROMs root: one subfolder per console (ps2, ps3, switch, ...), each
+# holding one file or one folder per game.
+EMULATOR_ROOT = "/mnt/nas/Games/emulators"
+EMULATOR_ENABLED = True
+# Separate SQLite file for emulator overrides (completed_at, cached sizes), kept
+# in the same directory as the Lutris/Steam databases.
+EMULATOR_DB = os.path.join(os.path.dirname(LUTRIS_DATABASE), "emulators.db")
+# Cache for downloaded emulator cover/banner art.
+EMULATOR_CACHE_DIR = os.path.join(os.path.dirname(EMULATOR_DB), "emulatorcache")
+
 FETCH_COVER_ART = True
 FETCH_BANNER_ART = True
 DEFAULT_CATEGORY = "AAA"
