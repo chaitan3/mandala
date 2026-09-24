@@ -1,5 +1,5 @@
 
-const CACHE = 'lutris-library-v2';
+const CACHE = 'lutris-library-v3';
 const CORE = ['/', '/manifest.json'];
 
 self.addEventListener('install', e => {

@@ -28,7 +28,7 @@ FETCH_COVER_ART = True
 FETCH_BANNER_ART = True
 DEFAULT_CATEGORY = "AAA"
 
-API_KEY_FILE = "apikey.txt"
+API_KEY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "apikey.txt")
 COVER_DIM = "600x900"
 COVER_PATH = os.path.expanduser("~/.local/share/lutris/coverart/")
 BANNER_DIM = "460x215"

@@ -236,7 +236,10 @@ aside li button.active { background: var(--accent); color: #fff; }
     <button id="menu-btn" aria-label="Open categories">☰</button>
     <h1>🎮 Games Library</h1>
     <input id="search" type="text" placeholder="Search games...">
-    <button id="add-btn">＋ Add</button>
+    <button id="add-btn">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Add</span>
+    </button>
     <div class="toggle" id="viewToggle">
         <button data-view="cover" class="active">Cover</button>
         <button data-view="banner">Banner</button>
@@ -592,9 +595,14 @@ async function openAddModal() {
     addExeList.classList.remove('show');
 
     // Populate category selector, ensuring AAA is present and selected by default
-    const res = await fetch('/api/categories');
-    const cats = await res.json();
-    const names = cats.map(c => c.name);
+    let names = [];
+    try {
+        const res = await fetch('/api/categories');
+        const data = await res.json();
+        names = (data.categories || []).map(c => c.name);
+    } catch (e) {
+        names = [];
+    }
     if (!names.includes('AAA')) names.unshift('AAA');
     addCategory.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
     addCategory.value = 'AAA';
