@@ -38,11 +38,11 @@ USE_STEAM_OFFICIAL_ART = True
 
 # How long the merged Lutris+Steam+emulator list is reused before a background
 # refresh is triggered (seconds). Writes made by the app invalidate immediately.
-LIBRARY_CACHE_TTL = 30
+LIBRARY_CACHE_TTL = 10 * 60
 # Background rebuild interval (seconds); should be >= LIBRARY_CACHE_TTL so it
 # doesn't rebuild a still-fresh cache. Set to 0 to disable the periodic refresh.
 # 6 hours: the periodic pass is a backstop, while active use still refreshes via
-# the 30s TTL stale-while-revalidate.
+# the 10-minute TTL stale-while-revalidate.
 LIBRARY_REFRESH_INTERVAL = 6 * 60 * 60
 
 LOG_LEVEL = "INFO"
