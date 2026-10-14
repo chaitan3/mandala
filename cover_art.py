@@ -45,8 +45,15 @@ def set_api_key(api):
     auth = {'Authorization': 'Bearer ' + api}
     r = requests.get('https://www.steamgriddb.com/api/v2/grids/game/1?dimensions=' + cfg.COVER_DIM, headers=auth)
     if r.status_code == 200:
+        parent = os.path.dirname(cfg.API_KEY_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(cfg.API_KEY_FILE, 'w') as f:
             f.write(api)
+        try:
+            os.chmod(cfg.API_KEY_FILE, 0o600)
+        except OSError:
+            pass
         logger.info("API key saved successfully")
         return True
     logger.error("Invalid API key")

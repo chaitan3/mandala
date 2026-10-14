@@ -21,6 +21,8 @@ from api import bp as api_bp
 app = Flask(__name__)
 app.register_blueprint(api_bp)
 
+logger = logging.getLogger(__name__)
+
 
 def setup_logging():
     """Configure root logging so module timing/INFO logs reach the console."""
@@ -70,6 +72,10 @@ def main():
         print("Set the correct path with --lutris-database or edit config.py")
 
     setup_logging()
+
+    # Our sidecar databases, art caches and API key live under APP_DATA_DIR.
+    os.makedirs(cfg.APP_DATA_DIR, exist_ok=True)
+    logger.info("App data dir: %s", cfg.APP_DATA_DIR)
 
     # Build the library off the request path and keep it fresh in the background.
     threading.Thread(target=library.warm, daemon=True).start()

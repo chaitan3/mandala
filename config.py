@@ -1,48 +1,53 @@
 import os
 
+# ---------------------------------------------------------------------------
+# Identity
+# ---------------------------------------------------------------------------
+# Changing APP_NAME changes the folder our data lives in. Move existing data
+# with:  python3 migrate_data.py --old-name <old> --new-name <new>
+APP_NAME = "lutris-sync"
+
+# ---------------------------------------------------------------------------
+# External roots (the paths you may actually need to change)
+# ---------------------------------------------------------------------------
+HOME = os.path.expanduser("~")
 GAMES_LIST = "/mnt/nas/Games/pc/games_exe_list.txt"
-LUTRIS_DATABASE = os.path.join(os.path.expanduser('~'), '.local', 'share', 'lutris', 'pga.db')
-LUTRIS_YML_DIR = os.path.join(os.path.expanduser('~'), '.config', 'lutris', 'games')
-LUTRIS_GAME_DIR = os.path.join(os.path.expanduser('~'), 'games')
+LUTRIS_ROOT = os.path.join(HOME, ".local", "share", "lutris")        # native Lutris data
+LUTRIS_YML_DIR = os.path.join(HOME, ".config", "lutris", "games")    # native Lutris configs
+STEAM_ROOT = os.path.join(HOME, ".local", "share", "Steam")          # Steam install root
+EMULATOR_ROOT = "/mnt/nas/Games/emulators"                           # one folder per console
 
-# Steam installation root (library folders are discovered via libraryfolders.vdf)
-STEAM_ROOT = os.path.expanduser("~/.local/share/Steam")
-STEAM_ENABLED = True
-# Separate SQLite file for Steam overrides (e.g. completed_at), kept in the same
-# directory as the Lutris database so it backs up/travels with it.
-STEAM_EXTRA_DB = os.path.join(os.path.dirname(LUTRIS_DATABASE), "steam.db")
-# Cache for downloaded Steam cover/banner art, mirroring the appcache/librarycache layout.
-STEAM_CACHE_DIR = os.path.join(os.path.dirname(STEAM_EXTRA_DB), "steamcache")
+# ---------------------------------------------------------------------------
+# Our own data (derived; no need to edit below this line)
+# ---------------------------------------------------------------------------
+DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+APP_DATA_DIR = os.path.join(DATA_HOME, APP_NAME)
 
-# Emulator ROMs root: one subfolder per console (ps2, ps3, switch, ...), each
-# holding one file or one folder per game.
-EMULATOR_ROOT = "/mnt/nas/Games/emulators"
-EMULATOR_ENABLED = True
-# Separate SQLite file for emulator overrides (completed_at, cached sizes), kept
-# in the same directory as the Lutris/Steam databases.
-EMULATOR_DB = os.path.join(os.path.dirname(LUTRIS_DATABASE), "emulators.db")
-# Cache for downloaded emulator cover/banner art.
-EMULATOR_CACHE_DIR = os.path.join(os.path.dirname(EMULATOR_DB), "emulatorcache")
+API_KEY_FILE = os.path.join(APP_DATA_DIR, "apikey.txt")     # SteamGridDB key
+STEAM_EXTRA_DB = os.path.join(APP_DATA_DIR, "steam.db")     # Steam completed_at overrides
+STEAM_CACHE_DIR = os.path.join(APP_DATA_DIR, "steamcache")  # downloaded Steam art
+EMULATOR_DB = os.path.join(APP_DATA_DIR, "emulators.db")    # emulator overrides + sizes
+EMULATOR_CACHE_DIR = os.path.join(APP_DATA_DIR, "emulatorcache")  # downloaded emulator art
 
+# Lutris-native paths, derived from LUTRIS_ROOT.
+LUTRIS_DATABASE = os.path.join(LUTRIS_ROOT, "pga.db")
+COVER_PATH = os.path.join(LUTRIS_ROOT, "coverart")
+BANNER_PATH = os.path.join(LUTRIS_ROOT, "banners")
+
+# ---------------------------------------------------------------------------
+# Behaviour / tuning
+# ---------------------------------------------------------------------------
 FETCH_COVER_ART = True
 FETCH_BANNER_ART = True
-DEFAULT_CATEGORY = "AAA"
-
-API_KEY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "apikey.txt")
-COVER_DIM = "600x900"
-COVER_PATH = os.path.expanduser("~/.local/share/lutris/coverart/")
-BANNER_DIM = "460x215"
-BANNER_PATH = os.path.expanduser("~/.local/share/lutris/banners/")
-
 USE_STEAM_OFFICIAL_ART = True
+DEFAULT_CATEGORY = "AAA"
+COVER_DIM = "600x900"
+BANNER_DIM = "460x215"
 
-# How long the merged Lutris+Steam+emulator list is reused before a background
-# refresh is triggered (seconds). Writes made by the app invalidate immediately.
+# Reuse the merged library for this long before refreshing it in the background
+# (seconds). Writes made by the app invalidate immediately.
 LIBRARY_CACHE_TTL = 10 * 60
-# Background rebuild interval (seconds); should be >= LIBRARY_CACHE_TTL so it
-# doesn't rebuild a still-fresh cache. Set to 0 to disable the periodic refresh.
-# 6 hours: the periodic pass is a backstop, while active use still refreshes via
-# the 10-minute TTL stale-while-revalidate.
+# Periodic background rebuild (seconds); 0 disables. Backstop for idle periods.
 LIBRARY_REFRESH_INTERVAL = 6 * 60 * 60
 
 LOG_LEVEL = "INFO"
