@@ -8,7 +8,7 @@ import urllib.parse
 
 import requests
 
-import config as cfg
+import settings
 
 logger = logging.getLogger(__name__)
 
@@ -26,35 +26,26 @@ def setup_logging(verbose=True):
     level = logging.DEBUG if verbose else logging.WARNING
     logging.basicConfig(
         level=level,
-        format=cfg.LOG_FORMAT,
+        format=settings.LOG_FORMAT,
         handlers=[logging.StreamHandler(sys.stdout)]
     )
 
 
 def get_api_key():
-    if os.path.isfile(cfg.API_KEY_FILE):
-        with open(cfg.API_KEY_FILE, 'r') as f:
-            key = f.read().rstrip('\n')
-            logger.debug("Loaded API key from %s", cfg.API_KEY_FILE)
-            return {'Authorization': 'Bearer ' + key}
-    logger.warning("API key file not found: %s", cfg.API_KEY_FILE)
+    key = settings.STEAMGRIDDB_API_KEY
+    if key:
+        logger.debug("Loaded SteamGridDB API key from %s", settings.CONFIG_FILE)
+        return {'Authorization': 'Bearer ' + key}
+    logger.warning("No SteamGridDB API key configured in %s", settings.CONFIG_FILE)
     return None
 
 
 def set_api_key(api):
     auth = {'Authorization': 'Bearer ' + api}
-    r = requests.get('https://www.steamgriddb.com/api/v2/grids/game/1?dimensions=' + cfg.COVER_DIM, headers=auth)
+    r = requests.get('https://www.steamgriddb.com/api/v2/grids/game/1?dimensions=' + settings.COVER_DIM, headers=auth)
     if r.status_code == 200:
-        parent = os.path.dirname(cfg.API_KEY_FILE)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(cfg.API_KEY_FILE, 'w') as f:
-            f.write(api)
-        try:
-            os.chmod(cfg.API_KEY_FILE, 0o600)
-        except OSError:
-            pass
-        logger.info("API key saved successfully")
+        path = settings.write_api_key(api)
+        logger.info("API key saved to %s", path)
         return True
     logger.error("Invalid API key")
     return False
@@ -234,7 +225,7 @@ def download_sgdb_asset(name, asset_type, filepath, auth=None, search_name=None)
         return False
 
     game_id = game_info["id"]
-    dim = cfg.COVER_DIM if asset_type == "Cover" else cfg.BANNER_DIM
+    dim = settings.COVER_DIM if asset_type == "Cover" else settings.BANNER_DIM
     grids = requests.get(
         'https://www.steamgriddb.com/api/v2/grids/game/' + str(game_id) + '?dimensions=' + dim,
         headers=auth,
@@ -296,19 +287,19 @@ def download_asset(slug, auth, asset_type, dim, path, official_only=False, verbo
 
 
 def download_cover(slug, auth, verbose=True):
-    return download_asset(slug, auth, "Cover", cfg.COVER_DIM, cfg.COVER_PATH,
-                          official_only=cfg.USE_STEAM_OFFICIAL_ART, verbose=verbose)
+    return download_asset(slug, auth, "Cover", settings.COVER_DIM, settings.COVER_PATH,
+                          official_only=settings.USE_STEAM_OFFICIAL_ART, verbose=verbose)
 
 
 def download_banner(slug, auth, verbose=True):
-    return download_asset(slug, auth, "Banner", cfg.BANNER_DIM, cfg.BANNER_PATH,
-                          official_only=cfg.USE_STEAM_OFFICIAL_ART, verbose=verbose)
+    return download_asset(slug, auth, "Banner", settings.BANNER_DIM, settings.BANNER_PATH,
+                          official_only=settings.USE_STEAM_OFFICIAL_ART, verbose=verbose)
 
 
 def fetch_all_missing(dbpath, asset_type, verbose=True):
     auth = get_api_key()
     if not auth:
-        logger.error("No SteamGridDB API key found in %s", cfg.API_KEY_FILE)
+        logger.error("No SteamGridDB API key found in %s", settings.CONFIG_FILE)
         return 0
 
     if asset_type == "covers":
@@ -356,8 +347,8 @@ def run_test():
         for label, official_only, out_dir in [("Steam official", True, official_dir),
                                                ("SGDB top result", False, sgdb_dir)]:
             logger.info("--- Testing %s ---", label)
-            for asset_type, dim, asset_dir in [("Cover", cfg.COVER_DIM, "coverart"),
-                                               ("Banner", cfg.BANNER_DIM, "banners")]:
+            for asset_type, dim, asset_dir in [("Cover", settings.COVER_DIM, "coverart"),
+                                               ("Banner", settings.BANNER_DIM, "banners")]:
                 dest = os.path.join(out_dir, asset_dir)
                 result = download_asset(
                     slug, auth, asset_type, dim, dest,
@@ -376,7 +367,7 @@ def run_test():
 def main():
     parser = argparse.ArgumentParser(description='Download cover art and banners from SteamGridDB.')
     parser.add_argument('-ld', '--lutris-database', type=str,
-                        default=cfg.LUTRIS_DATABASE,
+                        default=settings.LUTRIS_DATABASE,
                         help='Path to the Lutris SQLite database.')
     parser.add_argument('--covers', action='store_true', help='Download covers only')
     parser.add_argument('--banners', action='store_true', help='Download banners only')

@@ -17,7 +17,7 @@ import time
 import logging
 import threading
 
-import config as cfg
+import settings
 import util
 import lutris_source
 import steam_source
@@ -32,10 +32,10 @@ _build_gate = threading.Lock()    # serializes builds (single-flight)
 
 def load_steam_games(lutris_cats=None):
     """Return Steam game dicts with categories derived from Steam collections."""
-    games = steam_source.list_games(cfg.STEAM_ROOT)
+    games = steam_source.list_games(settings.STEAM_ROOT)
     completed = steam_source.get_completed_map()
-    playtimes = steam_source.load_playtimes(cfg.STEAM_ROOT)
-    collections = steam_source.read_collections(cfg.STEAM_ROOT)
+    playtimes = steam_source.load_playtimes(settings.STEAM_ROOT)
+    collections = steam_source.read_collections(settings.STEAM_ROOT)
 
     # appid -> collection names
     app_to_collections = {}
@@ -82,7 +82,7 @@ def load_emulator_games():
     """Return emulator game dicts (category = console) from the ROM tree."""
     if not emulator_source.emulator_available():
         return []
-    games = emulator_source.list_games(cfg.EMULATOR_ROOT)
+    games = emulator_source.list_games(settings.EMULATOR_ROOT)
     out = []
     for g in games:
         # Sizes are computed lazily in the background and cached in emulators.db.
@@ -109,14 +109,17 @@ def load_emulator_games():
 
 
 def build_all_games(conn):
-    """Combine Lutris + Steam + emulator games (Steam wins on conflict)."""
+    """Combine the enabled sources (Steam wins on conflict)."""
     started = time.monotonic()
-    lutris_cats = lutris_source.category_names(conn)
-    lutris = lutris_source.load_lutris_games(conn)
+    lutris_cats = []
+    lutris = []
+    if settings.LUTRIS_ENABLED and conn is not None:
+        lutris_cats = lutris_source.category_names(conn)
+        lutris = lutris_source.load_lutris_games(conn)
     t_lutris = time.monotonic()
-    steam = load_steam_games(lutris_cats)
+    steam = load_steam_games(lutris_cats) if settings.STEAM_ENABLED else []
     t_steam = time.monotonic()
-    emulator = load_emulator_games()
+    emulator = load_emulator_games() if settings.EMULATOR_ENABLED else []
     t_emulator = time.monotonic()
     steam_appids = {g["appid"] for g in steam}
     result = [
@@ -147,17 +150,19 @@ def _build_and_install(force=False):
         if not force:
             with _lock:
                 games = _state["games"]
-                if games is not None and (time.monotonic() - _state["built_at"]) < cfg.LIBRARY_CACHE_TTL:
+                if games is not None and (time.monotonic() - _state["built_at"]) < settings.LIBRARY_CACHE_TTL:
                     return games
         started = time.monotonic()
-        conn = lutris_source.connect_db()
-        if conn is None:
-            logger.warning("Library build skipped: Lutris database not found")
-            return None
+        conn = None
+        if settings.LUTRIS_ENABLED:
+            conn = lutris_source.connect_db()
+            if conn is None:
+                logger.warning("Lutris database not found: %s", settings.LUTRIS_DATABASE)
         try:
             games = build_all_games(conn)
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
         elapsed = time.monotonic() - started
         with _lock:
             install = _state["invalidated_at"] <= started
@@ -192,7 +197,7 @@ def warm():
 
 def start_background_refresh(interval=None):
     """Rebuild the cache every ``interval`` seconds (0 or negative disables)."""
-    interval = cfg.LIBRARY_REFRESH_INTERVAL if interval is None else interval
+    interval = settings.LIBRARY_REFRESH_INTERVAL if interval is None else interval
     if not interval or interval <= 0:
         return
 
@@ -213,7 +218,7 @@ def get_all():
     """Return the full merged game list, or None if the Lutris DB is missing."""
     with _lock:
         games = _state["games"]
-        fresh = games is not None and (time.monotonic() - _state["built_at"]) < cfg.LIBRARY_CACHE_TTL
+        fresh = games is not None and (time.monotonic() - _state["built_at"]) < settings.LIBRARY_CACHE_TTL
         if fresh:
             return games
         if games is not None:

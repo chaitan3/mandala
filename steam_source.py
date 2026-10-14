@@ -21,7 +21,7 @@ import threading
 import sqlite3
 from pathlib import Path
 
-import config as cfg
+import settings
 import cover_art
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ def setup_logging(verbose=True):
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
-        format=cfg.LOG_FORMAT,
+        format=settings.LOG_FORMAT,
         handlers=[logging.StreamHandler(sys.stdout)],
     )
 
@@ -443,7 +443,7 @@ def dump_raw_collections(steam_root):
 
 def steam_available(steam_root=None):
     """Whether a Steam installation appears to exist at the given root."""
-    root = steam_root or cfg.STEAM_ROOT
+    root = steam_root or settings.STEAM_ROOT
     return bool(root) and os.path.isdir(root) and (
         os.path.isdir(os.path.join(root, "steamapps"))
         or os.path.isdir(os.path.join(root, "appcache"))
@@ -512,7 +512,7 @@ def _find_in_appcache(steam_root, appid, kind):
 
 def steam_cache_path(steam_root, appid, kind):
     """Path for a downloaded Steam asset, mirroring appcache/librarycache layout."""
-    base = os.path.join(cfg.STEAM_CACHE_DIR, str(appid))
+    base = os.path.join(settings.STEAM_CACHE_DIR, str(appid))
     if kind == "cover":
         return os.path.join(base, "library_600x900.jpg")
     return os.path.join(base, "header.jpg")
@@ -604,7 +604,7 @@ def ensure_steam_art_async(steam_root, appid, kind, name=None):
 
 def _connect_extra():
     """Open the Steam extra/override SQLite file, creating the parent dir."""
-    dbpath = cfg.STEAM_EXTRA_DB
+    dbpath = settings.STEAM_EXTRA_DB
     parent = os.path.dirname(dbpath)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -732,7 +732,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Read installed Steam games from local files (VDF/ACF)."
     )
-    parser.add_argument("--steam-root", default=cfg.STEAM_ROOT,
+    parser.add_argument("--steam-root", default=settings.STEAM_ROOT,
                         help="Steam root directory (default: %(default)s).")
     parser.add_argument("--all", action="store_true",
                         help="Include games that are not fully installed.")

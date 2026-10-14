@@ -36,7 +36,7 @@ import logging
 import threading
 import sqlite3
 
-import config as cfg
+import settings
 import cover_art
 
 logger = logging.getLogger(__name__)
@@ -53,14 +53,14 @@ def setup_logging(verbose=True):
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
-        format=cfg.LOG_FORMAT,
+        format=settings.LOG_FORMAT,
         handlers=[logging.StreamHandler(sys.stdout)],
     )
 
 
 def emulator_available(root=None):
     """Whether an emulator ROM tree appears to exist."""
-    root = root or cfg.EMULATOR_ROOT
+    root = root or settings.EMULATOR_ROOT
     return bool(root) and os.path.isdir(root)
 
 
@@ -334,7 +334,7 @@ def _game_key(rel_path):
 
 def list_consoles(root=None):
     """Return the console folder names (immediate subdirectories of the root)."""
-    root = root or cfg.EMULATOR_ROOT
+    root = root or settings.EMULATOR_ROOT
     if not os.path.isdir(root):
         return []
     consoles = []
@@ -373,7 +373,7 @@ def list_games(root=None, readonly=False):
     With ``readonly=True`` the sidecar database is only read (never created or
     written), which is what the CLI's dry-run mode uses.
     """
-    root = root or cfg.EMULATOR_ROOT
+    root = root or settings.EMULATOR_ROOT
     completed = get_completed_map(readonly=readonly)
     sizes = get_size_map(readonly=readonly)
     out = []
@@ -451,7 +451,7 @@ def ensure_size_async(key, path):
 
 def emulator_cache_path(key, kind):
     """Path for a cached emulator asset (cover/banner)."""
-    base = os.path.join(cfg.EMULATOR_CACHE_DIR, str(key))
+    base = os.path.join(settings.EMULATOR_CACHE_DIR, str(key))
     filename = "library_600x900.jpg" if kind == "cover" else "header.jpg"
     return os.path.join(base, filename)
 
@@ -490,7 +490,7 @@ def fetch_missing_art(root=None, readonly=False):
     Returns ``(covers_downloaded, banners_downloaded)``. With ``readonly=True``
     the sidecar database is not written (art still goes to the art cache).
     """
-    root = root or cfg.EMULATOR_ROOT
+    root = root or settings.EMULATOR_ROOT
     covers = banners = 0
     auth = cover_art.get_api_key()
     for game in list_games(root, readonly=readonly):
@@ -539,7 +539,7 @@ def _connect_db(readonly=False):
     With ``readonly=True`` the file is opened read-only and is never created
     (used by the CLI's dry-run mode); ``None`` is returned if it doesn't exist.
     """
-    dbpath = cfg.EMULATOR_DB
+    dbpath = settings.EMULATOR_DB
     if readonly:
         if not os.path.isfile(dbpath):
             return None
@@ -658,7 +658,7 @@ def format_bytes(size):
 def main():
     parser = argparse.ArgumentParser(
         description="List emulator games from the ROM tree, grouped by console.")
-    parser.add_argument("--root", default=cfg.EMULATOR_ROOT,
+    parser.add_argument("--root", default=settings.EMULATOR_ROOT,
                         help="Emulator ROM root (default: %(default)s).")
     parser.add_argument("--dry-run", "--no-db", dest="dry_run", action="store_true",
                         help="Do not create or write emulators.db (only read it, if present). "
@@ -676,8 +676,8 @@ def main():
     readonly = args.dry_run
     root = args.root
     print(f"Emulator root: {root}")
-    print(f"Emulator db:   {cfg.EMULATOR_DB}" + ("  (dry run: read-only, never written)" if readonly else ""))
-    print(f"Art cache:     {cfg.EMULATOR_CACHE_DIR}")
+    print(f"Emulator db:   {settings.EMULATOR_DB}" + ("  (dry run: read-only, never written)" if readonly else ""))
+    print(f"Art cache:     {settings.EMULATOR_CACHE_DIR}")
     if not os.path.isdir(root):
         print("(root not found)")
         return

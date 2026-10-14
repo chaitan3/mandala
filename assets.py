@@ -9,24 +9,24 @@ returns None so the caller can serve a placeholder. ``kind`` is "cover" or
 
 import os
 
-import config as cfg
+import settings
 import steam_source
 import emulator_source
 
 
 def lutris(slug, kind):
     """Path to a Lutris cover/banner, or None."""
-    base = cfg.COVER_PATH if kind == "cover" else cfg.BANNER_PATH
+    base = settings.COVER_PATH if kind == "cover" else settings.BANNER_PATH
     filepath = os.path.join(base, slug + ".jpg")
     return filepath if os.path.isfile(filepath) else None
 
 
 def steam(appid, kind):
     """Path to Steam art (librarycache or steamcache), or None (triggers fetch)."""
-    art = steam_source.find_steam_art(cfg.STEAM_ROOT, appid, kind)
+    art = steam_source.find_steam_art(settings.STEAM_ROOT, appid, kind)
     if art:
         return art
-    steam_source.ensure_steam_art_async(cfg.STEAM_ROOT, appid, kind)
+    steam_source.ensure_steam_art_async(settings.STEAM_ROOT, appid, kind)
     return None
 
 

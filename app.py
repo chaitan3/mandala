@@ -14,7 +14,7 @@ import threading
 
 from flask import Flask, jsonify, render_template, send_from_directory
 
-import config as cfg
+import settings
 import library
 from api import bp as api_bp
 
@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 
 def setup_logging():
     """Configure root logging so module timing/INFO logs reach the console."""
-    level = getattr(logging, str(cfg.LOG_LEVEL).upper(), logging.INFO)
-    logging.basicConfig(level=level, format=cfg.LOG_FORMAT)
+    level = getattr(logging, str(settings.LOG_LEVEL).upper(), logging.INFO)
+    logging.basicConfig(level=level, format=settings.LOG_FORMAT)
 
 
 @app.route("/")
@@ -59,23 +59,23 @@ def service_worker():
 
 def main():
     parser = argparse.ArgumentParser(description='Lutris game library web viewer.')
-    parser.add_argument('-ld', '--lutris-database', default=cfg.LUTRIS_DATABASE,
+    parser.add_argument('-ld', '--lutris-database', default=settings.LUTRIS_DATABASE,
                         help='Path to the Lutris SQLite database.')
     parser.add_argument('-H', '--host', default='127.0.0.1', help='Host to bind.')
     parser.add_argument('-p', '--port', type=int, default=5000, help='Port to bind.')
     args = parser.parse_args()
 
-    cfg.LUTRIS_DATABASE = args.lutris_database
+    settings.LUTRIS_DATABASE = args.lutris_database
 
-    if not os.path.isfile(cfg.LUTRIS_DATABASE):
-        print(f"Warning: Lutris database not found at {cfg.LUTRIS_DATABASE}")
-        print("Set the correct path with --lutris-database or edit config.py")
+    if not os.path.isfile(settings.LUTRIS_DATABASE):
+        print(f"Warning: Lutris database not found at {settings.LUTRIS_DATABASE}")
+        print("Lutris games will be skipped; pass --lutris-database to override")
 
     setup_logging()
 
     # Our sidecar databases, art caches and API key live under APP_DATA_DIR.
-    os.makedirs(cfg.APP_DATA_DIR, exist_ok=True)
-    logger.info("App data dir: %s", cfg.APP_DATA_DIR)
+    os.makedirs(settings.APP_DATA_DIR, exist_ok=True)
+    logger.info("App data dir: %s", settings.APP_DATA_DIR)
 
     # Build the library off the request path and keep it fresh in the background.
     threading.Thread(target=library.warm, daemon=True).start()

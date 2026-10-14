@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import config as cfg
+import settings
 import cover_art
 import util
 
@@ -21,16 +21,16 @@ logger = logging.getLogger(__name__)
 
 def connect_db():
     """Open the Lutris database read-only, or return None if it doesn't exist."""
-    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+    if not os.path.isfile(settings.LUTRIS_DATABASE):
         return None
-    conn = sqlite3.connect(f"file:{cfg.LUTRIS_DATABASE}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{settings.LUTRIS_DATABASE}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def games_root():
-    """Directory that relative exe paths are resolved against."""
-    return Path(cfg.GAMES_LIST).parents[0]
+    """Directory that relative exe paths are resolved against, or None."""
+    return Path(settings.GAMES_ROOT) if settings.GAMES_ROOT else None
 
 
 def get_games(conn, name_filter=None, category=None, hidden=False):
@@ -123,7 +123,7 @@ def compute_size_async(game_id, exe_rel):
                 logger.warning("Could not locate game root folder for %s", exe_rel)
                 return
             size = _dir_size(root_dir)
-            conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+            conn = sqlite3.connect(settings.LUTRIS_DATABASE)
             try:
                 ensure_extra_table(conn)
                 conn.execute(
@@ -144,7 +144,7 @@ def setup_logging(verbose=True):
     level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
-        format=cfg.LOG_FORMAT,
+        format=settings.LOG_FORMAT,
         handlers=[logging.StreamHandler(sys.stdout)]
     )
 
@@ -183,14 +183,14 @@ def _fetch_cover_art(slug):
     if not auth:
         logger.warning("No SteamGridDB API key found, skipping cover art")
         return
-    if cfg.FETCH_COVER_ART:
+    if settings.FETCH_COVER_ART:
         cover_art.download_cover(slug, auth)
-    if cfg.FETCH_BANNER_ART:
+    if settings.FETCH_BANNER_ART:
         cover_art.download_banner(slug, auth)
 
 
-def add_game(conn, cur, game_name=None, exe=None, category=cfg.DEFAULT_CATEGORY,
-             yml_dir=cfg.LUTRIS_YML_DIR, fetch_cover=True, logger=logger):
+def add_game(conn, cur, game_name=None, exe=None, category=settings.DEFAULT_CATEGORY,
+             yml_dir=settings.LUTRIS_YML_DIR, fetch_cover=True, logger=logger):
     """Add a single game to the Lutris database, mirroring Lutris's own import logic.
 
     Args:
@@ -371,6 +371,8 @@ def _get_exe_rel(row, yml_dir, root):
 
 def _root_from_exe_rel(exe_rel, root):
     """The game's root folder is the first folder in the relative exe path."""
+    if not root:
+        return None
     parts = Path(exe_rel).parts
     if not parts:
         return None
@@ -402,6 +404,9 @@ def compute_size_for_game(conn, row, yml_dir, root):
 
 def backfill_sizes(dbpath, yml_dir, root):
     """Compute sizes for all games in the database that do not yet have one."""
+    if not root:
+        logger.error("No games root configured (set games_root); skipping sizes")
+        return 0
     if not os.path.isfile(dbpath):
         logger.error("Cannot open database: %s", dbpath)
         return 0
@@ -621,13 +626,13 @@ def main():
         description='Backfill missing cover art, banners, game sizes, and completion dates '
                     'for the Lutris library.'
     )
-    parser.add_argument('-ld', '--lutris-database', type=str, default=cfg.LUTRIS_DATABASE,
+    parser.add_argument('-ld', '--lutris-database', type=str, default=settings.LUTRIS_DATABASE,
                         help='Path to the Lutris SQLite database.')
-    parser.add_argument('-ly', '--lutris-yml-dir', type=str, default=cfg.LUTRIS_YML_DIR,
+    parser.add_argument('-ly', '--lutris-yml-dir', type=str, default=settings.LUTRIS_YML_DIR,
                         help='Directory containing Lutris yml files.')
     parser.add_argument('-lg', '--lutris-game-dir', type=str, default=None,
                         help='Root directory containing game folders '
-                             '(defaults to the parent of GAMES_LIST).')
+                             '(defaults to games_root from the config).')
     parser.add_argument('--covers', action='store_true',
                         help='Only download missing cover art.')
     parser.add_argument('--banners', action='store_true',
@@ -649,7 +654,7 @@ def main():
         logger.error("Cannot open database: %s", args.lutris_database)
         sys.exit(1)
 
-    root = Path(args.lutris_game_dir) if args.lutris_game_dir else Path(cfg.GAMES_LIST).parents[0]
+    root = Path(args.lutris_game_dir or settings.GAMES_ROOT) if (args.lutris_game_dir or settings.GAMES_ROOT) else None
     logger.info("Games root directory: %s", root)
 
     specified = args.covers or args.banners or args.sizes

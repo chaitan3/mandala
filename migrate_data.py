@@ -1,37 +1,32 @@
 #!/usr/bin/env python3
-"""Move this app's data between APP_DATA_DIR names.
+"""Move this app's data between data-folder names.
 
-The sidecar databases, art caches and the SteamGridDB key live under
-``$XDG_DATA_HOME/<APP_NAME>`` (default ``~/.local/share/<APP_NAME>``). Renaming
-``APP_NAME`` in config.py would orphan them, so this script moves them from the
-old folder to the new one.
+Our data (sidecar DBs, art caches, config file with the SteamGridDB key) lives
+under ``$XDG_DATA_HOME/<APP_NAME>`` (default ``~/.local/share/lutris-sync``).
+The sidecars used to live inside Lutris's own data folder, so the default run
+consolidates them; later APP_NAME changes can use the same script.
 
-Examples:
-    # Initial move: these files used to live inside Lutris's own data folder.
-    python3 migrate_data.py --old-name lutris --new-name lutris-sync
-
-    # A future APP_NAME rename.
-    python3 migrate_data.py --old-name lutris-sync --new-name newname
+The legacy ``apikey.txt`` (in the old folder or next to this script) is merged
+into the new ``config.toml``.
 
 Run with --dry-run first, and stop the app before running (it holds the DBs).
 """
 
 import os
+import re
 import sys
 import shutil
 import argparse
 
-import config as cfg
+import settings
 
-# Everything this app owns inside its data directory (see config.py).
-APP_ITEMS = ["steam.db", "steamcache", "emulators.db", "emulatorcache", "apikey.txt"]
-
-# apikey.txt used to sit next to the source, so fall back to there.
+# Everything this app owns inside its data directory (see settings.py).
+APP_ITEMS = ["steam.db", "emulators.db", "steamcache", "emulatorcache", "config.toml"]
+LEGACY_KEY = "apikey.txt"
 SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def data_home():
-    """Base directory that holds per-app data folders."""
     return os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
 
 
@@ -39,16 +34,22 @@ def app_dir(name):
     return os.path.join(data_home(), name)
 
 
-def find_source(old_base, item):
-    """Return the path to migrate ``item`` from, or None."""
-    path = os.path.join(old_base, item)
-    if os.path.exists(path):
-        return path
-    if item == "apikey.txt":
-        legacy = os.path.join(SOURCE_DIR, item)
-        if os.path.isfile(legacy):
-            return legacy
+def find_legacy_key(old_base, new_base):
+    for path in (os.path.join(old_base, LEGACY_KEY),
+                 os.path.join(new_base, LEGACY_KEY),
+                 os.path.join(SOURCE_DIR, LEGACY_KEY)):
+        if os.path.isfile(path):
+            return path
     return None
+
+
+def _config_has_key(path):
+    if not os.path.isfile(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r'(?m)^\s*api_key\s*=\s*"([^"]*)"', text)
+    return bool(m and m.group(1))
 
 
 def main():
@@ -58,10 +59,10 @@ def main():
     )
     parser.add_argument("--old-name", default="lutris",
                         help="Data folder to move from (default: %(default)s).")
-    parser.add_argument("--new-name", default=cfg.APP_NAME,
+    parser.add_argument("--new-name", default=settings.APP_NAME,
                         help="Data folder to move to (default: %(default)s).")
     parser.add_argument("--dry-run", action="store_true",
-                        help="Show what would happen without moving anything.")
+                        help="Show what would happen without changing anything.")
     parser.add_argument("--copy", action="store_true",
                         help="Copy instead of move, leaving the originals in place.")
     args = parser.parse_args()
@@ -78,9 +79,9 @@ def main():
     planned = []
     skipped = missing = 0
     for item in APP_ITEMS:
-        src = find_source(old_base, item)
+        src = os.path.join(old_base, item)
         dst = os.path.join(new_base, item)
-        if src is None:
+        if not os.path.exists(src):
             missing += 1
             print(f"  - {item}: not found")
         elif os.path.exists(dst):
@@ -89,7 +90,15 @@ def main():
         else:
             planned.append((item, src, dst))
 
-    if not planned:
+    # Legacy API key -> new config.toml
+    new_config = os.path.join(new_base, "config.toml")
+    legacy_key = find_legacy_key(old_base, new_base)
+    key_value = None
+    if legacy_key and not _config_has_key(new_config):
+        with open(legacy_key, encoding="utf-8") as f:
+            key_value = f.read().strip()
+
+    if not planned and not key_value:
         print("\nNothing to move.")
         return 0
 
@@ -98,6 +107,8 @@ def main():
         print(f"\n{verb} (dry run):")
         for item, src, dst in planned:
             print(f"  {item}: {src} -> {dst}")
+        if key_value:
+            print(f"  api_key: {legacy_key} -> {new_config}")
         print(f"\n{len(planned)} item(s) would be {verb.lower()}d.")
         return 0
 
@@ -111,6 +122,12 @@ def main():
                 shutil.copy2(src, dst)
         else:
             shutil.move(src, dst)
+
+    if key_value:
+        settings.write_api_key(key_value, path=new_config)
+        print(f"  api_key -> {new_config}")
+        if not args.copy:
+            os.remove(legacy_key)
 
     print(f"\n{len(planned)} item(s) {verb.lower()}d"
           f" ({skipped} skipped, {missing} missing).")

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from flask import Blueprint, jsonify, request, send_from_directory, send_file, abort
 
-import config as cfg
+import settings
 import library
 import metadata
 import assets
@@ -38,15 +38,12 @@ def api_games():
     if category == "all":
         category = None
 
-    games = library.query(name_filter, category)
-    if games is None:
-        return jsonify({"error": "Lutris database not found"}, 404)
-    return jsonify(games)
+    return jsonify(library.query(name_filter, category))
 
 
 @bp.route("/api/games/<slug>", methods=["POST"])
 def api_update_game(slug):
-    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+    if not os.path.isfile(settings.LUTRIS_DATABASE):
         return jsonify({"error": "Lutris database not found"}), 404
 
     data = request.get_json(silent=True) or {}
@@ -77,7 +74,7 @@ def api_update_game(slug):
     if lastplayed is None and playtime is None and not has_completed:
         return jsonify({"error": "No fields to update"}), 400
 
-    conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+    conn = sqlite3.connect(settings.LUTRIS_DATABASE)
     conn.row_factory = sqlite3.Row
     try:
         row = conn.execute("SELECT id FROM games WHERE slug = ?", (slug,)).fetchone()
@@ -155,13 +152,13 @@ def api_update_emulator(key):
 
 @bp.route("/api/games/add", methods=["POST"])
 def api_add_game():
-    if not os.path.isfile(cfg.LUTRIS_DATABASE):
+    if not os.path.isfile(settings.LUTRIS_DATABASE):
         return jsonify({"error": "Lutris database not found"}), 404
 
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
     exe_rel = (data.get("exe") or "").strip()
-    category = (data.get("category") or "").strip() or cfg.DEFAULT_CATEGORY
+    category = (data.get("category") or "").strip() or settings.DEFAULT_CATEGORY
 
     if not name:
         return jsonify({"error": "Name is required"}), 400
@@ -169,16 +166,21 @@ def api_add_game():
         return jsonify({"error": "Executable path is required"}), 400
 
     root = lutris_source.games_root()
-    # Resolve the relative exe path against the games root directory
-    exe = os.path.join(str(root), exe_rel)
+    if os.path.isabs(exe_rel):
+        exe = exe_rel
+    elif root is not None:
+        # Resolve the relative exe path against the games root directory
+        exe = os.path.join(str(root), exe_rel)
+    else:
+        return jsonify({"error": "games_root is not configured; provide an absolute exe path"}), 400
 
-    conn = sqlite3.connect(cfg.LUTRIS_DATABASE)
+    conn = sqlite3.connect(settings.LUTRIS_DATABASE)
     cur = conn.cursor()
     game_id = None
     try:
         slug, added = lutris_source.add_game(
             conn, cur, game_name=name, exe=exe, category=category,
-            yml_dir=cfg.LUTRIS_YML_DIR,
+            yml_dir=settings.LUTRIS_YML_DIR,
         )
         if added:
             row = conn.execute("SELECT id FROM games WHERE slug = ?", (slug,)).fetchone()
@@ -211,6 +213,8 @@ def api_paths():
     """
     q = request.args.get("q", "").strip()
     root = lutris_source.games_root()
+    if root is None:
+        return jsonify([])
     base, sep, partial = q.rpartition("/")
     search_dir = root if not base else root / base
     partial = partial or ""
@@ -242,8 +246,6 @@ def api_paths():
 @bp.route("/api/categories")
 def api_categories():
     games = library.get_all()
-    if games is None:
-        return jsonify({"error": "Lutris database not found"}, 404)
 
     counts = {}
     for g in games:
