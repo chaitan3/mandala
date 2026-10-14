@@ -142,6 +142,7 @@ The app keeps its own files in a single folder, `<XDG_DATA_HOME>/lutris-sync/`
 | File | Contents |
 |---|---|
 | `config.toml` | Your settings + the SteamGridDB key |
+| `lutris.db` | Lutris completion + size overrides (keyed by slug) |
 | `steam.db` | Steam completion overrides |
 | `emulators.db` | Emulator completion overrides + cached sizes |
 | `steamcache/` | Downloaded Steam art |
@@ -149,7 +150,9 @@ The app keeps its own files in a single folder, `<XDG_DATA_HOME>/lutris-sync/`
 
 Lutris's own files are used in place and never moved:
 `~/.local/share/lutris/pga.db`, `coverart/`, `banners/`, and
-`~/.config/lutris/games/`.
+`~/.config/lutris/games/`. The only thing we write back to `pga.db` is the
+native play-time/last-played fields when you edit a Lutris game; our own
+completion/size data lives in `lutris.db`.
 
 Nothing is written to Steam — play time and collections are only read.
 
@@ -174,25 +177,7 @@ env/bin/python emulator_source.py
 env/bin/python emulator_source.py --sizes
 env/bin/python emulator_source.py --fetch-art
 env/bin/python emulator_source.py --dry-run --sizes
-
-# Move the app's data folder (e.g. from the old Lutris folder) and merge legacy apikey.txt
-env/bin/python migrate_data.py --dry-run
-env/bin/python migrate_data.py
 ```
-
-## Migrating from an older layout
-
-Earlier versions stored the sidecar databases and art caches inside Lutris's
-data folder and kept the API key in `apikey.txt`. To consolidate everything into
-the new store (with the app stopped):
-
-```bash
-env/bin/python migrate_data.py --dry-run   # preview
-env/bin/python migrate_data.py             # move DBs/caches, merge apikey.txt into config.toml
-```
-
-Then edit `~/.local/share/lutris-sync/config.toml` and set `emulator_root`
-(and `games_root` / `steam_root` if needed).
 
 ## Debugging help
 

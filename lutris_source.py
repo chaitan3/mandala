@@ -53,18 +53,11 @@ def get_games(conn, name_filter=None, category=None, hidden=False):
         where.append("c.name = ?")
         params.append(category)
 
-    extra_join = ""
-    extra_cols = ", NULL AS size_bytes, NULL AS completed_at"
-    if util.table_exists(conn, "game_extra"):
-        extra_join = " LEFT JOIN game_extra ge ON ge.game_id = g.id"
-        extra_cols = ", ge.size_bytes, ge.completed_at"
-
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     sql = ("SELECT g.id, g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform, "
-           "g.service, g.service_id"
-           "{extra_cols} "
-           "FROM games g {join}{extra_join}{where} ORDER BY g.name COLLATE NOCASE").format(
-        join=join, extra_join=extra_join, extra_cols=extra_cols, where=where_sql)
+           "g.service, g.service_id "
+           "FROM games g {join}{where} ORDER BY g.name COLLATE NOCASE").format(
+        join=join, where=where_sql)
 
     rows = conn.execute(sql, params).fetchall()
     return rows
@@ -81,10 +74,10 @@ def lutris_dict(g):
         "playtimeRaw": g["playtime"],
         "lastplayed": util.parse_lastplayed(g["lastplayed"]),
         "lastplayedRaw": g["lastplayed"],
-        "size": util.parse_size(g["size_bytes"]),
-        "sizeBytes": g["size_bytes"],
-        "completedAt": util.parse_lastplayed(g["completed_at"]),
-        "completedAtRaw": g["completed_at"],
+        "size": None,
+        "sizeBytes": None,
+        "completedAt": None,
+        "completedAtRaw": None,
         "year": g["year"],
         "platform": g["platform"],
         "service_id": g["service_id"],
@@ -98,7 +91,7 @@ def category_names(conn):
 
 
 def load_lutris_games(conn, name_filter=None):
-    """Return Lutris game dicts, each with a populated 'categories' list."""
+    """Return Lutris game dicts with categories and sidecar overrides."""
     rows = get_games(conn, name_filter=name_filter)
     cats_by_game = {}
     for r in conn.execute(
@@ -106,16 +99,24 @@ def load_lutris_games(conn, name_filter=None):
         "JOIN categories c ON c.id = gc.category_id"
     ):
         cats_by_game.setdefault(r["game_id"], []).append(r["name"])
+    completed = get_completed_map()
+    sizes = get_size_map()
     result = []
     for g in rows:
         d = lutris_dict(g)
         d["categories"] = cats_by_game.get(g["id"], [])
+        size = sizes.get(g["slug"])
+        d["sizeBytes"] = size
+        d["size"] = util.parse_size(size)
+        ts = completed.get(g["slug"])
+        d["completedAtRaw"] = ts
+        d["completedAt"] = util.parse_lastplayed(ts)
         result.append(d)
     return result
 
 
-def compute_size_async(game_id, exe_rel):
-    """Compute a game's size in a background thread and store it in game_extra."""
+def compute_size_async(slug, exe_rel):
+    """Compute a game's size in a background thread and store it in lutris.db."""
     def worker():
         try:
             root_dir = _root_from_exe_rel(exe_rel, games_root())
@@ -123,20 +124,10 @@ def compute_size_async(game_id, exe_rel):
                 logger.warning("Could not locate game root folder for %s", exe_rel)
                 return
             size = _dir_size(root_dir)
-            conn = sqlite3.connect(settings.LUTRIS_DATABASE)
-            try:
-                ensure_extra_table(conn)
-                conn.execute(
-                    "INSERT INTO game_extra (game_id, size_bytes) VALUES (?, ?) "
-                    "ON CONFLICT(game_id) DO UPDATE SET size_bytes = excluded.size_bytes",
-                    (game_id, size),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-            logger.info("Computed size for game %s: %s bytes", game_id, size)
+            set_size(slug, size)
+            logger.info("Computed size for %s: %s bytes", slug, size)
         except Exception:  # noqa: BLE001
-            logger.exception("Failed to compute size for game %s", game_id)
+            logger.exception("Failed to compute size for %s", slug)
     threading.Thread(target=worker, daemon=True).start()
 
 
@@ -295,17 +286,94 @@ def add_game(conn, cur, game_name=None, exe=None, category=settings.DEFAULT_CATE
     return slug, True
 
 
-# --- Backfill helpers -------------------------------------------------------
+# --- Lutris overrides sidecar (lutris.db in the app data dir) ---------------
+
+def _connect_extra():
+    """Open the Lutris overrides sidecar, creating its directory if needed."""
+    dbpath = settings.LUTRIS_EXTRA_DB
+    parent = os.path.dirname(dbpath)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    try:
+        conn = sqlite3.connect(dbpath)
+        conn.row_factory = sqlite3.Row
+        return conn
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Cannot open Lutris extra db %s: %s", dbpath, exc)
+        return None
+
 
 def ensure_extra_table(conn):
-    """Create the sidecar game_extra table if it does not already exist."""
+    """Create the lutris_extra table if it does not already exist."""
     conn.execute(
-        "CREATE TABLE IF NOT EXISTS game_extra ("
-        "  game_id INTEGER PRIMARY KEY,"
+        "CREATE TABLE IF NOT EXISTS lutris_extra ("
+        "  slug TEXT PRIMARY KEY,"
         "  size_bytes INTEGER,"
         "  completed_at INTEGER"
         ")"
     )
+
+
+def get_completed_map():
+    """Return {slug: completed_at} for all Lutris override rows."""
+    conn = _connect_extra()
+    if conn is None:
+        return {}
+    try:
+        ensure_extra_table(conn)
+        conn.commit()
+        rows = conn.execute("SELECT slug, completed_at FROM lutris_extra").fetchall()
+        return {r["slug"]: r["completed_at"] for r in rows}
+    finally:
+        conn.close()
+
+
+def get_size_map():
+    """Return {slug: size_bytes} for all Lutris override rows."""
+    conn = _connect_extra()
+    if conn is None:
+        return {}
+    try:
+        ensure_extra_table(conn)
+        conn.commit()
+        rows = conn.execute("SELECT slug, size_bytes FROM lutris_extra").fetchall()
+        return {r["slug"]: r["size_bytes"] for r in rows}
+    finally:
+        conn.close()
+
+
+def set_completed(slug, ts):
+    """Upsert completed_at (may be None) for a Lutris slug."""
+    conn = _connect_extra()
+    if conn is None:
+        raise RuntimeError("Cannot open Lutris extra database")
+    try:
+        ensure_extra_table(conn)
+        conn.execute(
+            "INSERT INTO lutris_extra (slug, completed_at) VALUES (?, ?) "
+            "ON CONFLICT(slug) DO UPDATE SET completed_at = excluded.completed_at",
+            (slug, ts),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_size(slug, size):
+    """Cache a computed size for a Lutris slug."""
+    conn = _connect_extra()
+    if conn is None:
+        return
+    try:
+        ensure_extra_table(conn)
+        conn.execute(
+            "INSERT INTO lutris_extra (slug, size_bytes) VALUES (?, ?) "
+            "ON CONFLICT(slug) DO UPDATE SET size_bytes = excluded.size_bytes",
+            (slug, int(size) if size is not None else None),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _dir_size(path):
@@ -380,8 +448,8 @@ def _root_from_exe_rel(exe_rel, root):
     return candidate if candidate.is_dir() else None
 
 
-def compute_size_for_game(conn, row, yml_dir, root):
-    """Compute the size of a single game's root folder and store it in game_extra."""
+def compute_size_for_game(row, yml_dir, root):
+    """Compute a game's root-folder size and store it in the sidecar."""
     exe_rel = _get_exe_rel(row, yml_dir, root)
     if not exe_rel:
         logger.warning("No exe path for %s (%s); skipping size", row["name"], row["slug"])
@@ -391,13 +459,7 @@ def compute_size_for_game(conn, row, yml_dir, root):
         logger.warning("Game folder not found for %s (%s): %s", row["name"], row["slug"], exe_rel)
         return False
     size = _dir_size(root_dir)
-    ensure_extra_table(conn)
-    conn.execute(
-        "INSERT INTO game_extra (game_id, size_bytes) VALUES (?, ?) "
-        "ON CONFLICT(game_id) DO UPDATE SET size_bytes = excluded.size_bytes",
-        (row["id"], size),
-    )
-    conn.commit()
+    set_size(row["slug"], size)
     logger.info("Computed size for %s (%s): %s bytes", row["name"], row["slug"], size)
     return True
 
@@ -413,23 +475,19 @@ def backfill_sizes(dbpath, yml_dir, root):
     conn = sqlite3.connect(dbpath)
     conn.row_factory = sqlite3.Row
     try:
-        ensure_extra_table(conn)
-        conn.commit()
         rows = conn.execute(
             "SELECT id, name, slug, configpath, executable, directory FROM games"
         ).fetchall()
-        logger.info("Found %d games to check for missing sizes", len(rows))
-        count = 0
-        for row in rows:
-            existing = conn.execute(
-                "SELECT size_bytes FROM game_extra WHERE game_id = ?", (row["id"],)
-            ).fetchone()
-            if existing is not None and existing["size_bytes"] is not None:
-                continue
-            if compute_size_for_game(conn, row, yml_dir, root):
-                count += 1
     finally:
         conn.close()
+    logger.info("Found %d games to check for missing sizes", len(rows))
+    sizes = get_size_map()
+    count = 0
+    for row in rows:
+        if sizes.get(row["slug"]) is not None:
+            continue
+        if compute_size_for_game(row, yml_dir, root):
+            count += 1
     return count
 
 
@@ -579,46 +637,39 @@ def backfill_completions(dbpath, completion_path):
     conn = sqlite3.connect(dbpath)
     conn.row_factory = sqlite3.Row
     try:
-        ensure_extra_table(conn)
-        conn.commit()
         games = conn.execute("SELECT id, name, slug FROM games").fetchall()
-        matched_ids = set()
-        count = 0
-        unmatched = []
-        for year in sorted(years):
-            names = years[year]
-            total = len(names)
-            for pos, name in enumerate(names, start=1):
-                game = _match_game(name, games, matched_ids)
-                if game is None:
-                    logger.debug("No game in the database matches '%s' (%d)", name, year)
-                    unmatched.append((year, name))
-                    continue
-                matched_ids.add(game["id"])
-                existing = conn.execute(
-                    "SELECT completed_at FROM game_extra WHERE game_id = ?", (game["id"],)
-                ).fetchone()
-                if existing is not None and existing["completed_at"] is not None:
-                    logger.debug("Skipping '%s' (%s): already completed", name, game["name"])
-                    continue
-                completed_at = _completion_ts(year, pos, total)
-                conn.execute(
-                    "INSERT INTO game_extra (game_id, completed_at) VALUES (?, ?) "
-                    "ON CONFLICT(game_id) DO UPDATE SET completed_at = excluded.completed_at",
-                    (game["id"], completed_at),
-                )
-                conn.commit()
-                count += 1
-                logger.info("Marked '%s' (%s) completed %s", name, game["name"],
-                            datetime.fromtimestamp(completed_at).strftime("%Y-%m-%d"))
-
-        if unmatched:
-            summary = "; ".join(f"{name} ({year})" for year, name in unmatched)
-            logger.warning("Could not match %d completion entry(ies): %s",
-                           len(unmatched), summary)
-        return count
     finally:
         conn.close()
+
+    existing_completed = get_completed_map()
+    matched_ids = set()
+    count = 0
+    unmatched = []
+    for year in sorted(years):
+        names = years[year]
+        total = len(names)
+        for pos, name in enumerate(names, start=1):
+            game = _match_game(name, games, matched_ids)
+            if game is None:
+                logger.debug("No game in the database matches '%s' (%d)", name, year)
+                unmatched.append((year, name))
+                continue
+            matched_ids.add(game["id"])
+            if existing_completed.get(game["slug"]) is not None:
+                logger.debug("Skipping '%s' (%s): already completed", name, game["name"])
+                continue
+            completed_at = _completion_ts(year, pos, total)
+            set_completed(game["slug"], completed_at)
+            existing_completed[game["slug"]] = completed_at
+            count += 1
+            logger.info("Marked '%s' (%s) completed %s", name, game["name"],
+                        datetime.fromtimestamp(completed_at).strftime("%Y-%m-%d"))
+
+    if unmatched:
+        summary = "; ".join(f"{name} ({year})" for year, name in unmatched)
+        logger.warning("Could not match %d completion entry(ies): %s",
+                       len(unmatched), summary)
+    return count
 
 
 def main():

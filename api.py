@@ -81,8 +81,6 @@ def api_update_game(slug):
         if row is None:
             conn.close()
             return jsonify({"error": "Game not found"}), 404
-        game_id = row["id"]
-
         sets = []
         params = []
         if lastplayed is not None:
@@ -94,17 +92,12 @@ def api_update_game(slug):
         if sets:
             params.append(slug)
             conn.execute("UPDATE games SET " + ", ".join(sets) + " WHERE slug = ?", params)
-
-        if has_completed:
-            lutris_source.ensure_extra_table(conn)
-            conn.execute(
-                "INSERT INTO game_extra (game_id, completed_at) VALUES (?, ?) "
-                "ON CONFLICT(game_id) DO UPDATE SET completed_at = excluded.completed_at",
-                (game_id, completed_at),
-            )
         conn.commit()
     finally:
         conn.close()
+
+    if has_completed:
+        lutris_source.set_completed(slug, completed_at)
 
     library.invalidate()
     return jsonify({"ok": True})
@@ -176,18 +169,11 @@ def api_add_game():
 
     conn = sqlite3.connect(settings.LUTRIS_DATABASE)
     cur = conn.cursor()
-    game_id = None
     try:
         slug, added = lutris_source.add_game(
             conn, cur, game_name=name, exe=exe, category=category,
             yml_dir=settings.LUTRIS_YML_DIR,
         )
-        if added:
-            row = conn.execute("SELECT id FROM games WHERE slug = ?", (slug,)).fetchone()
-            game_id = row[0] if row else None
-            if game_id is not None:
-                lutris_source.ensure_extra_table(conn)
-                conn.commit()
     except Exception as exc:  # noqa: BLE001
         conn.close()
         logger.exception("Failed to add game")
@@ -198,8 +184,7 @@ def api_add_game():
         return jsonify({"error": f"A game with slug '{slug}' already exists"}), 409
 
     # Compute the game's size in the background (does not block the response).
-    if game_id is not None:
-        lutris_source.compute_size_async(game_id, exe_rel)
+    lutris_source.compute_size_async(slug, exe_rel)
 
     library.invalidate()
     return jsonify({"ok": True, "slug": slug, "name": name, "exe": exe_rel})
