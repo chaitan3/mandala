@@ -6,6 +6,11 @@ database and the emulator ROM tree, so it is done rarely and reused. A short TTL
 plus stale-while-revalidate keeps requests fast: after the TTL a stale copy is
 served immediately while a background thread rebuilds. Writes made by the server
 call :func:`invalidate` (full rebuild) or :func:`set_completed` (in-place edit).
+
+Two helpers move the expensive work off the request path: :func:`warm` populates
+the cache at startup and :func:`start_background_refresh` rebuilds it on an
+interval, so requests are almost always pure cache reads. Builds are serialized
+by a gate and each source reports its own timing.
 """
 
 import time
@@ -20,8 +25,9 @@ import emulator_source
 
 logger = logging.getLogger(__name__)
 
-_state = {"games": None, "built_at": 0.0, "refreshing": False}
-_lock = threading.Lock()
+_state = {"games": None, "built_at": 0.0, "refreshing": False, "invalidated_at": 0.0}
+_lock = threading.Lock()          # guards _state
+_build_gate = threading.Lock()    # serializes builds (single-flight)
 
 
 def load_steam_games(lutris_cats=None):
@@ -104,10 +110,14 @@ def load_emulator_games():
 
 def build_all_games(conn):
     """Combine Lutris + Steam + emulator games (Steam wins on conflict)."""
+    started = time.monotonic()
     lutris_cats = lutris_source.category_names(conn)
     lutris = lutris_source.load_lutris_games(conn)
+    t_lutris = time.monotonic()
     steam = load_steam_games(lutris_cats)
+    t_steam = time.monotonic()
     emulator = load_emulator_games()
+    t_emulator = time.monotonic()
     steam_appids = {g["appid"] for g in steam}
     result = [
         g for g in lutris
@@ -115,27 +125,55 @@ def build_all_games(conn):
     ]
     result.extend(steam)
     result.extend(emulator)
+    logger.info(
+        "Library sources: lutris=%.3fs (%d) steam=%.3fs (%d) emulator=%.3fs (%d) merge=%.3fs",
+        t_lutris - started, len(lutris),
+        t_steam - t_lutris, len(steam),
+        t_emulator - t_steam, len(emulator),
+        time.monotonic() - t_emulator,
+    )
     return result
 
 
-def _build():
-    """Build the merged list using a fresh read-only Lutris connection."""
-    conn = lutris_source.connect_db()
-    if conn is None:
-        return None
-    try:
-        return build_all_games(conn)
-    finally:
-        conn.close()
+def _build_and_install(force=False):
+    """Build the merged list and install it in the cache.
 
-
-def _refresh_worker():
-    try:
-        games = _build()
-        if games is not None:
+    Serialized by ``_build_gate`` so concurrent callers wait for the single
+    in-flight build. Unless ``force`` is set, a caller that finds a fresh cache
+    after acquiring the gate returns it without rebuilding. A build that raced
+    with an :func:`invalidate` is returned to the caller but not installed.
+    """
+    with _build_gate:
+        if not force:
             with _lock:
+                games = _state["games"]
+                if games is not None and (time.monotonic() - _state["built_at"]) < cfg.LIBRARY_CACHE_TTL:
+                    return games
+        started = time.monotonic()
+        conn = lutris_source.connect_db()
+        if conn is None:
+            logger.warning("Library build skipped: Lutris database not found")
+            return None
+        try:
+            games = build_all_games(conn)
+        finally:
+            conn.close()
+        elapsed = time.monotonic() - started
+        with _lock:
+            install = _state["invalidated_at"] <= started
+            if install:
                 _state["games"] = games
                 _state["built_at"] = time.monotonic()
+        if install:
+            logger.info("Library cache ready in %.3fs (%d games)", elapsed, len(games))
+        else:
+            logger.info("Library build (%.3fs) discarded: cache was invalidated mid-build", elapsed)
+        return games
+
+
+def _background_refresh():
+    try:
+        _build_and_install(force=True)
     except Exception:  # noqa: BLE001
         logger.exception("Background library refresh failed")
     finally:
@@ -143,24 +181,54 @@ def _refresh_worker():
             _state["refreshing"] = False
 
 
+def warm():
+    """Populate the cache at startup, off the request path (best-effort)."""
+    logger.info("Warming library cache...")
+    try:
+        _build_and_install(force=False)
+    except Exception:  # noqa: BLE001
+        logger.exception("Library warmup failed")
+
+
+def start_background_refresh(interval=None):
+    """Rebuild the cache every ``interval`` seconds (0 or negative disables)."""
+    interval = cfg.LIBRARY_REFRESH_INTERVAL if interval is None else interval
+    if not interval or interval <= 0:
+        return
+
+    def loop():
+        while True:
+            time.sleep(interval)
+            with _lock:
+                if _state["refreshing"]:
+                    continue
+                _state["refreshing"] = True
+            threading.Thread(target=_background_refresh, daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+    logger.info("Background library refresh every %.0fs", interval)
+
+
 def get_all():
     """Return the full merged game list, or None if the Lutris DB is missing."""
     with _lock:
         games = _state["games"]
-        if games is not None and (time.monotonic() - _state["built_at"]) < cfg.LIBRARY_CACHE_TTL:
+        fresh = games is not None and (time.monotonic() - _state["built_at"]) < cfg.LIBRARY_CACHE_TTL
+        if fresh:
             return games
-        if games is None:
-            built = _build()
-            if built is None:
-                return None
-            _state["games"] = built
-            _state["built_at"] = time.monotonic()
-            return built
-        # Stale: serve it now and rebuild in the background (single-flight).
-        if not _state["refreshing"]:
-            _state["refreshing"] = True
-            threading.Thread(target=_refresh_worker, daemon=True).start()
+        if games is not None:
+            # Stale: serve it now and rebuild in the background (single-flight).
+            refresh = not _state["refreshing"]
+            if refresh:
+                _state["refreshing"] = True
+        else:
+            refresh = False
+    if games is not None:
+        if refresh:
+            threading.Thread(target=_background_refresh, daemon=True).start()
         return games
+    # Cold start: build synchronously; concurrent callers wait on the build gate.
+    return _build_and_install(force=False)
 
 
 def query(name_filter=None, category=None):
@@ -181,6 +249,7 @@ def invalidate():
     with _lock:
         _state["games"] = None
         _state["built_at"] = 0.0
+        _state["invalidated_at"] = time.monotonic()
 
 
 def set_completed(source, key, completed_at):

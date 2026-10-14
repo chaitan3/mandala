@@ -8,15 +8,24 @@ Logic lives in dedicated modules: :mod:`library` (merge + cache),
 """
 
 import os
+import logging
 import argparse
+import threading
 
 from flask import Flask, jsonify, render_template, send_from_directory
 
 import config as cfg
+import library
 from api import bp as api_bp
 
 app = Flask(__name__)
 app.register_blueprint(api_bp)
+
+
+def setup_logging():
+    """Configure root logging so module timing/INFO logs reach the console."""
+    level = getattr(logging, str(cfg.LOG_LEVEL).upper(), logging.INFO)
+    logging.basicConfig(level=level, format=cfg.LOG_FORMAT)
 
 
 @app.route("/")
@@ -59,6 +68,12 @@ def main():
     if not os.path.isfile(cfg.LUTRIS_DATABASE):
         print(f"Warning: Lutris database not found at {cfg.LUTRIS_DATABASE}")
         print("Set the correct path with --lutris-database or edit config.py")
+
+    setup_logging()
+
+    # Build the library off the request path and keep it fresh in the background.
+    threading.Thread(target=library.warm, daemon=True).start()
+    library.start_background_refresh()
 
     print(f"Serving at http://{args.host}:{args.port}")
     app.run(host=args.host, port=args.port, debug=False)
