@@ -156,6 +156,27 @@ completion/size data lives in `lutris.db`.
 
 Nothing is written to Steam — play time and collections are only read.
 
+## Authentication (optional)
+
+Authentication is **off by default**. To require a password:
+
+```bash
+env/bin/python app.py --set-password
+```
+
+This stores a password hash and sets `auth_enabled = true` in `config.toml`; the
+app asks for the password on the next start. Sessions last 30 days by default
+(`auth_session_days`), a per-session CSRF token protects edits, and failed
+logins are rate-limited (`auth_login_rate_limit`, per IP).
+
+When enabled, every route except `/login` is protected. Use HTTPS if you expose
+the app beyond localhost; `auth_cookie_secure = "auto"` marks the session cookie
+Secure only for HTTPS requests (or when a proxy sends
+`X-Forwarded-Proto: https`). If `auth_session_secret` is omitted, one is generated
+and saved on first start. Logging out also clears the service-worker caches.
+
+To turn it off again, set `auth_enabled = false` in `config.toml`.
+
 ## Command-line tools
 
 Besides `app.py`, there are backfill/diagnostic scripts. Run them with the same

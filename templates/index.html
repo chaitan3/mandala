@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#10141c">
+{% if auth_enabled %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -85,6 +86,13 @@ aside li button {
 }
 aside li button:hover { background: var(--panel2); color: var(--text); }
 aside li button.active { background: var(--accent); color: #fff; }
+#logoutForm { margin-top: 16px; }
+#logoutBtn {
+    width: 100%; text-align: left; background: none; color: var(--muted);
+    border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+    cursor: pointer; font-size: 13px;
+}
+#logoutBtn:hover { background: var(--panel2); color: var(--text); }
 .count { font-size: 11px; opacity: .8; }
 #content { flex: 1; overflow-y: auto; padding: 20px; }
 #grid {
@@ -260,6 +268,12 @@ aside li button.active { background: var(--accent); color: #fff; }
     <aside id="sidebar">
         <h2>Categories</h2>
         <ul id="catList"></ul>
+        {% if auth_enabled %}
+        <form id="logoutForm" method="post" action="/logout">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" id="logoutBtn">Log out</button>
+        </form>
+        {% endif %}
     </aside>
     <div id="content">
         <div id="grid" class="grid"></div>
@@ -321,6 +335,22 @@ let games = [];
 let currentGame = null;
 const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
 
+const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+
+async function apiFetch(url, opts = {}) {
+    opts.headers = Object.assign({}, opts.headers || {});
+    const method = (opts.method || 'GET').toUpperCase();
+    if (CSRF_TOKEN && method !== 'GET' && method !== 'HEAD') {
+        opts.headers['X-CSRF-Token'] = CSRF_TOKEN;
+    }
+    const res = await fetch(url, opts);
+    if (res.status === 401) {
+        window.location.href = '/login';
+        throw new Error('authentication required');
+    }
+    return res;
+}
+
 function openSidebar() {
     sidebar.classList.add('open');
     overlay.classList.add('show');
@@ -352,7 +382,7 @@ function assetUrl(g, view) {
 }
 
 async function loadCategories() {
-    const res = await fetch('/api/categories');
+    const res = await apiFetch('/api/categories');
     const data = await res.json();
     const cats = data.categories;
     const list = document.getElementById('catList');
@@ -402,7 +432,7 @@ async function loadGames() {
     const params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.category && state.category !== 'all') params.set('category', state.category);
-    const res = await fetch('/api/games?' + params.toString());
+    const res = await apiFetch('/api/games?' + params.toString());
     games = await res.json();
     sortGames();
     render();
@@ -484,7 +514,7 @@ async function loadMeta(g) {
         if (!currentGame || currentGame.key !== g.key || currentGame.source !== g.source) return;
         let data;
         try {
-            const res = await fetch(url);
+            const res = await apiFetch(url);
             data = await res.json();
         } catch (e) {
             return;
@@ -565,7 +595,7 @@ document.getElementById('editSave').addEventListener('click', async () => {
         url = '/api/games/' + encodeURIComponent(currentGame.key);
         body = JSON.stringify({ lastplayed, playtime, completed_at });
     }
-    const res = await fetch(url, {
+    const res = await apiFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: body
@@ -597,7 +627,7 @@ async function openAddModal() {
     // Populate category selector, ensuring AAA is present and selected by default
     let names = [];
     try {
-        const res = await fetch('/api/categories');
+        const res = await apiFetch('/api/categories');
         const data = await res.json();
         names = (data.categories || []).map(c => c.name);
     } catch (e) {
@@ -624,7 +654,7 @@ document.getElementById('add-btn').addEventListener('click', openAddModal);
 
 async function fetchSuggestions() {
     const q = addExe.value.trim();
-    const res = await fetch('/api/paths?q=' + encodeURIComponent(q));
+    const res = await apiFetch('/api/paths?q=' + encodeURIComponent(q));
     const paths = await res.json();
     renderSuggestions(paths);
 }
@@ -727,7 +757,7 @@ document.getElementById('addSave').addEventListener('click', async () => {
     const category = addCategory.value;
     if (!name) { alert('Name is required'); return; }
     if (!exe) { alert('Executable path is required'); return; }
-    const res = await fetch('/api/games/add', {
+    const res = await apiFetch('/api/games/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, exe, category })
@@ -787,6 +817,20 @@ document.addEventListener('keydown', e => {
 function move(from, to) {
     if (to < 0 || to >= games.length) return;
     selectGame(to, grid.querySelectorAll('.card')[to]);
+}
+
+const logoutForm = document.getElementById('logoutForm');
+if (logoutForm) {
+    logoutForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            if ('caches' in window) {
+                const keys = await caches.keys();
+                await Promise.all(keys.map(k => caches.delete(k)));
+            }
+        } catch (_) { /* ignore */ }
+        logoutForm.submit();
+    });
 }
 
 loadCategories();

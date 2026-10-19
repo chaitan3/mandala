@@ -16,6 +16,7 @@ from flask import Flask, jsonify, render_template, send_from_directory
 
 import settings
 import library
+import auth
 from api import bp as api_bp
 
 app = Flask(__name__)
@@ -32,7 +33,9 @@ def setup_logging():
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html",
+                           auth_enabled=settings.AUTH_ENABLED,
+                           csrf_token=auth.csrf_token())
 
 
 @app.route("/manifest.json")
@@ -63,9 +66,14 @@ def main():
                         help='Path to the Lutris SQLite database.')
     parser.add_argument('-H', '--host', default='127.0.0.1', help='Host to bind.')
     parser.add_argument('-p', '--port', type=int, default=5000, help='Port to bind.')
+    parser.add_argument('--set-password', action='store_true',
+                        help='Set the web login password and enable authentication.')
     args = parser.parse_args()
 
     settings.LUTRIS_DATABASE = args.lutris_database
+
+    if args.set_password:
+        raise SystemExit(0 if auth.prompt_and_set_password() else 1)
 
     if not os.path.isfile(settings.LUTRIS_DATABASE):
         print(f"Warning: Lutris database not found at {settings.LUTRIS_DATABASE}")
@@ -75,6 +83,7 @@ def main():
 
     # Our sidecar databases, art caches and API key live under APP_DATA_DIR.
     os.makedirs(settings.APP_DATA_DIR, exist_ok=True)
+    auth.init_app(app)
     logger.info("App data dir: %s", settings.APP_DATA_DIR)
 
     # Build the library off the request path and keep it fresh in the background.

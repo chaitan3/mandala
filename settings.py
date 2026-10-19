@@ -104,6 +104,13 @@ def _duration(value, default):
     return default
 
 
+def _int(value, default):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 _cfg = _load(CONFIG_FILE)
 
 # ---------------------------------------------------------------------------
@@ -130,6 +137,15 @@ USE_STEAM_OFFICIAL_ART = bool(_cfg.get("prefer_official_steam", True))
 
 LOG_LEVEL = str(_cfg.get("log_level", "INFO")).upper()
 
+# Optional authentication (disabled by default). Enable with:
+#   python app.py --set-password
+AUTH_ENABLED = bool(_cfg.get("auth_enabled", False))
+AUTH_PASSWORD_HASH = str(_cfg.get("auth_password_hash") or os.environ.get("LUTRIS_SYNC_PASSWORD_HASH") or "")
+AUTH_SESSION_SECRET = str(_cfg.get("auth_session_secret") or "")
+AUTH_SESSION_DAYS = _int(_cfg.get("auth_session_days", 30), 30)
+AUTH_COOKIE_SECURE = str(_cfg.get("auth_cookie_secure", "auto")).lower()
+AUTH_LOGIN_RATE_LIMIT = _int(_cfg.get("auth_login_rate_limit", 5), 5)
+
 _CONFIG_TEMPLATE = (
     "# lutris-sync configuration (all keys optional).\n"
     "#\n"
@@ -147,11 +163,26 @@ _CONFIG_TEMPLATE = (
     "# fetch_banner = true\n"
     "# prefer_official_steam = true\n"
     "# log_level = \"INFO\"\n"
+    "# auth_enabled = false\n"
+    "# auth_password_hash = \"\"                 # set with --set-password\n"
+    "# auth_session_secret = \"\"                # auto-generated if omitted\n"
+    "# auth_session_days = 30\n"
+    "# auth_cookie_secure = \"auto\"             # auto | true | false\n"
+    "# auth_login_rate_limit = 5                # attempts/minute per IP\n"
 )
 
 
-def write_api_key(value, path=None):
-    """Persist the SteamGridDB key into the config file, creating it if needed."""
+def _toml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return '"%s"' % text
+
+
+def write_config_value(key, value, path=None):
+    """Set a top-level key in the config file, creating/editing it in place."""
     path = path or CONFIG_FILE
     parent = os.path.dirname(path)
     if parent:
@@ -163,9 +194,10 @@ def write_api_key(value, path=None):
     elif _CONFIG_TEMPLATE:
         text = _CONFIG_TEMPLATE
 
-    line = 'api_key = "%s"' % value.replace("\\", "\\\\").replace('"', '\\"')
-    if re.search(r"(?m)^\s*api_key\s*=", text):
-        text = re.sub(r"(?m)^\s*api_key\s*=.*$", line, text)
+    line = "%s = %s" % (key, _toml_value(value))
+    pattern = r"(?m)^\s*%s\s*=" % re.escape(key)
+    if re.search(pattern, text):
+        text = re.sub(pattern + r".*$", line, text)
     else:
         if text and not text.endswith("\n"):
             text += "\n"
@@ -178,3 +210,8 @@ def write_api_key(value, path=None):
     except OSError:
         pass
     return path
+
+
+def write_api_key(value, path=None):
+    """Persist the SteamGridDB key into the config file, creating it if needed."""
+    return write_config_value("api_key", value, path)
