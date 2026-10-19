@@ -1,5 +1,5 @@
 
-const CACHE = 'lutris-library-v4';
+const CACHE = 'mandala-v1';
 const CORE = ['/', '/manifest.json'];
 
 self.addEventListener('install', e => {

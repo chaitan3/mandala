@@ -1,6 +1,6 @@
-# lutris-sync
+# Mandala
 
-A small self-hosted web UI that brings your **Lutris**, **Steam**, and **emulator**
+Mandala is a small self-hosted web UI that brings your **Lutris**, **Steam**, and **emulator**
 libraries together in one place: a cover/banner grid with search, categories,
 sorting, a detail panel (including HowLongToBeat and OpenCritic lookups) and
 basic editing. It's a single Flask app plus a handful of command-line helpers.
@@ -44,8 +44,8 @@ databases used for your own overrides; details below.
 ## Install
 
 ```bash
-git clone <this repo> lutris-sync
-cd lutris-sync
+git clone <this repo> mandala
+cd mandala
 python3 -m venv env
 env/bin/pip install flask requests
 # optional extras:
@@ -55,7 +55,7 @@ env/bin/pip install pyyaml vdf
 ## Run
 
 ```bash
-env/bin/python app.py
+env/bin/python mandala.py
 ```
 
 Options:
@@ -67,6 +67,9 @@ Options:
 | `-ld`, `--lutris-database` | auto | Override the Lutris `pga.db` path |
 
 Then open <http://127.0.0.1:5000>.
+
+`app.py` remains as a compatibility shim, so existing `python app.py` commands
+still work.
 
 There's also `run_app.sh`, a convenience wrapper that kills any running copy,
 starts the app in the background with the `env/` virtualenv, and writes output
@@ -82,17 +85,17 @@ tail -f daemon.log
 Settings live in a small TOML file:
 
 ```
-~/.local/share/lutris-sync/config.toml
+~/.local/share/mandala/config.toml
 ```
 
-(or `$XDG_DATA_HOME/lutris-sync/config.toml` if `XDG_DATA_HOME` is set). It's
+(or `$XDG_DATA_HOME/mandala/config.toml` if `XDG_DATA_HOME` is set). It's
 entirely optional — if it doesn't exist, defaults are used. Start from the
 example:
 
 ```bash
-mkdir -p ~/.local/share/lutris-sync
-cp config.example.toml ~/.local/share/lutris-sync/config.toml
-$EDITOR ~/.local/share/lutris-sync/config.toml
+mkdir -p ~/.local/share/mandala
+cp config.example.toml ~/.local/share/mandala/config.toml
+$EDITOR ~/.local/share/mandala/config.toml
 ```
 
 All keys are optional. The common ones:
@@ -136,8 +139,8 @@ emulator_root = "/mnt/nas/Games/emulators"
 
 ### Where your data lives
 
-The app keeps its own files in a single folder, `<XDG_DATA_HOME>/lutris-sync/`
-(default `~/.local/share/lutris-sync/`):
+The app keeps its own files in a single folder, `<XDG_DATA_HOME>/mandala/`
+(default `~/.local/share/mandala/`):
 
 | File | Contents |
 |---|---|
@@ -156,12 +159,27 @@ completion/size data lives in `lutris.db`.
 
 Nothing is written to Steam — play time and collections are only read.
 
+## Upgrading from lutris-sync
+
+The app's data folder is now `mandala`. Stop the app and move the old folder
+once (run the dry run first):
+
+```bash
+env/bin/python migrate_data.py --old-name lutris-sync --new-name mandala --dry-run
+env/bin/python migrate_data.py --old-name lutris-sync --new-name mandala
+```
+
+This moves `config.toml`, the sidecar databases, and the art caches. Auth
+settings and the session secret move with the config, so existing sessions stay
+valid. If the old folder exists and the new config is missing, the app logs a
+warning instead of silently starting empty.
+
 ## Authentication (optional)
 
 Authentication is **off by default**. To require a password:
 
 ```bash
-env/bin/python app.py --set-password
+env/bin/python mandala.py --set-password
 ```
 
 This stores a password hash and sets `auth_enabled = true` in `config.toml`; the
@@ -179,7 +197,7 @@ To turn it off again, set `auth_enabled = false` in `config.toml`.
 
 ## Command-line tools
 
-Besides `app.py`, there are backfill/diagnostic scripts. Run them with the same
+Besides `mandala.py`, there are backfill/diagnostic scripts. Run them with the same
 virtualenv interpreter.
 
 ```bash
@@ -209,7 +227,7 @@ If you start via `run_app.sh`, output goes to `daemon.log`.
 per-source build timings, e.g.:
 
 ```
-App data dir: /home/you/.local/share/lutris-sync
+App data dir: /home/you/.local/share/mandala
 Warming library cache...
 Library sources: lutris=0.002s (412) steam=0.140s (87) emulator=0.009s (156) merge=0.000s
 Library cache ready in 0.151s (655 games)
@@ -222,7 +240,7 @@ Library cache ready in 0.151s (655 games)
   `config.toml`. (Steam art comes from the Steam CDN and doesn't need a key.)
   You can pre-fetch with the `--fetch-art` / `--covers --banners` commands above.
 - **Config edits don't apply** — confirm the file is at
-  `~/.local/share/lutris-sync/config.toml` (not inside the repo), that it's
+  `~/.local/share/mandala/config.toml` (not inside the repo), that it's
   valid TOML, and restart the app.
 - **No emulator games** — `emulator_root` is unset or wrong. Check with
   `env/bin/python emulator_source.py` (lists consoles/games) and
@@ -230,10 +248,10 @@ Library cache ready in 0.151s (655 games)
 - **No Steam games** — the Steam root wasn't auto-detected. Set `steam_root` in
   `config.toml`. Installing `vdf` also improves filtering of Proton/tools.
 - **No Lutris games** — the app expects `~/.local/share/lutris/pga.db`
-  (or `$XDG_DATA_HOME/lutris/pga.db`). Override with `app.py -ld <path>`.
+  (or `$XDG_DATA_HOME/lutris/pga.db`). Override with `mandala.py -ld <path>`.
 - **"Add game" fails** — install PyYAML, and either set `games_root` or give an
   absolute executable path.
-- **Port already in use** — start with a different port, e.g. `app.py -p 5001`.
+- **Port already in use** — start with a different port, e.g. `mandala.py -p 5001`.
 - **A game shows a placeholder** — art hasn't downloaded yet; it's fetched in
   the background on first view. Reload after a few seconds, or run a backfill.
 

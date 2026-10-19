@@ -5,7 +5,7 @@ user actually cares about live in a small TOML file. The whole app store (DBs,
 art caches, API key, this config) lives under ``$XDG_DATA_HOME/<APP_NAME>``;
 Lutris's own files are read from Lutris's XDG locations.
 
-Config file: ``$XDG_DATA_HOME/lutris-sync/config.toml`` (see config.example.toml).
+Config file: ``$XDG_DATA_HOME/mandala/config.toml`` (see config.example.toml).
 Missing file or keys fall back to the defaults below.
 """
 
@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Identity (internal)
 # ---------------------------------------------------------------------------
-APP_NAME = "lutris-sync"
+APP_NAME = "mandala"
 
 _DEFAULT_STEAM_ROOT = "~/.local/share/Steam"
 
@@ -138,16 +138,22 @@ USE_STEAM_OFFICIAL_ART = bool(_cfg.get("prefer_official_steam", True))
 LOG_LEVEL = str(_cfg.get("log_level", "INFO")).upper()
 
 # Optional authentication (disabled by default). Enable with:
-#   python app.py --set-password
+#   python mandala.py --set-password
 AUTH_ENABLED = bool(_cfg.get("auth_enabled", False))
-AUTH_PASSWORD_HASH = str(_cfg.get("auth_password_hash") or os.environ.get("LUTRIS_SYNC_PASSWORD_HASH") or "")
+AUTH_PASSWORD_HASH = str(
+    _cfg.get("auth_password_hash")
+    or os.environ.get("MANDALA_PASSWORD_HASH")
+    # Legacy name, kept for compatibility.
+    or os.environ.get("LUTRIS_SYNC_PASSWORD_HASH")
+    or ""
+)
 AUTH_SESSION_SECRET = str(_cfg.get("auth_session_secret") or "")
 AUTH_SESSION_DAYS = _int(_cfg.get("auth_session_days", 30), 30)
 AUTH_COOKIE_SECURE = str(_cfg.get("auth_cookie_secure", "auto")).lower()
 AUTH_LOGIN_RATE_LIMIT = _int(_cfg.get("auth_login_rate_limit", 5), 5)
 
 _CONFIG_TEMPLATE = (
-    "# lutris-sync configuration (all keys optional).\n"
+    "# Mandala configuration (all keys optional).\n"
     "#\n"
     "# emulator_root = \"/path/to/emulators\"  # one folder per console\n"
     "# steam_root = \"\"                        # auto-detected when omitted\n"

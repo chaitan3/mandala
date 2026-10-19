@@ -2,7 +2,7 @@
 """Move this app's data between data-folder names and into the new layout.
 
 Our data (sidecar DBs, art caches, config file with the SteamGridDB key) lives
-under ``$XDG_DATA_HOME/<APP_NAME>`` (default ``~/.local/share/lutris-sync``).
+under ``$XDG_DATA_HOME/<APP_NAME>`` (default ``~/.local/share/mandala``).
 The sidecars used to live inside Lutris's own data folder, and Lutris overrides
 (completion dates and sizes) used to be a ``game_extra`` table inside ``pga.db``;
 this script consolidates everything.
@@ -31,7 +31,7 @@ SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Migration defaults: from the old Lutris folder to the current app folder.
 DEFAULT_OLD_NAME = "lutris"
-DEFAULT_NEW_NAME = settings.APP_NAME  # "lutris-sync"
+DEFAULT_NEW_NAME = settings.APP_NAME  # "mandala"
 
 
 def data_home():
@@ -126,8 +126,10 @@ def migrate_lutris_extras(pga_path, extra_path, dry_run=False, copy=False):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Move the app's data into the new layout / rename its folder.",
+        description="Move the app's data between data-folder names and into the "
+                    "new layout (for example lutris-sync -> mandala).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Example: %(prog)s --old-name lutris-sync --new-name mandala",
     )
     parser.add_argument("--old-name", default=DEFAULT_OLD_NAME,
                         help="Data folder to move from (default: %(default)s).")

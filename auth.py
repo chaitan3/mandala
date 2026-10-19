@@ -6,7 +6,7 @@ CSRF token, and a small in-memory failed-login rate limit.
 
 Enable it with::
 
-    python app.py --set-password
+    python mandala.py --set-password
 """
 
 import hmac
@@ -163,12 +163,12 @@ def init_app(app):
     """Install authentication on ``app``. No-op when disabled; exits if misconfigured."""
     if not settings.AUTH_ENABLED:
         return False
-    if getattr(app, "_lutris_sync_auth", False):
+    if getattr(app, "_mandala_auth", False):
         return True
 
     if not _valid_hash(settings.AUTH_PASSWORD_HASH):
         _fail("Authentication is enabled but auth_password_hash is missing or invalid. "
-              "Run: python app.py --set-password")
+              "Run: python mandala.py --set-password")
 
     app.secret_key = _ensure_session_secret()
     app.config.update(
@@ -250,6 +250,6 @@ def init_app(app):
         session.clear()
         return redirect(url_for("login"))
 
-    app._lutris_sync_auth = True
+    app._mandala_auth = True
     logger.info("Authentication enabled (session lifetime: %d days)", settings.AUTH_SESSION_DAYS)
     return True
