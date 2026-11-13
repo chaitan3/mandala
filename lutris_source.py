@@ -70,6 +70,7 @@ def lutris_dict(g):
         "key": g["slug"],
         "slug": g["slug"],
         "name": g["name"],
+        # Lutris stores playtime as decimal hours.
         "playtime": util.parse_playtime(g["playtime"]),
         "playtimeRaw": g["playtime"],
         "lastplayed": util.parse_lastplayed(g["lastplayed"]),

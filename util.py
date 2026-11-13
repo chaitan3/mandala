@@ -5,22 +5,34 @@ import re
 
 
 def parse_playtime(raw):
-    """Lutris stores playtime in minutes. Return a readable string."""
+    """Lutris stores playtime as decimal hours. Return a readable string."""
     if raw is None:
         return None
     try:
-        minutes = float(raw)
+        hours = float(raw)
     except (TypeError, ValueError):
         return None
-    if minutes < 1:
+    if hours < 0:
+        return None
+    total_min = int(round(hours * 60))
+    if total_min < 1:
         return "< 1 min"
-    if minutes < 60:
-        return f"{int(minutes)} min"
-    hours = int(minutes // 60)
-    mins = int(minutes % 60)
-    if mins:
-        return f"{hours} h {mins} m"
-    return f"{hours} h"
+    if total_min < 60:
+        return f"{total_min} min"
+    h, m = divmod(total_min, 60)
+    if m:
+        return f"{h} h {m} m"
+    return f"{h} h"
+
+
+def minutes_to_hours(minutes):
+    """Convert Steam-style minutes to Lutris-style decimal hours."""
+    if minutes is None:
+        return None
+    try:
+        return float(minutes) / 60.0
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_lastplayed(raw):

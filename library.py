@@ -48,7 +48,8 @@ def load_steam_games(lutris_cats=None):
     for g in games:
         appid = g["appid"]
         completed_raw = completed.get(appid)
-        playtime_min = playtimes.get(appid)
+        # Steam reports minutes; playtimeRaw is normalized to decimal hours.
+        playtime_hours = util.minutes_to_hours(playtimes.get(appid))
         cnames = app_to_collections.get(appid, [])
         if not cnames:
             cats = ["Steam"]
@@ -64,8 +65,8 @@ def load_steam_games(lutris_cats=None):
             "appid": appid,
             "name": g.get("name"),
             "platform": g.get("platform"),
-            "playtime": util.parse_playtime(playtime_min),
-            "playtimeRaw": playtime_min,
+            "playtime": util.parse_playtime(playtime_hours),
+            "playtimeRaw": playtime_hours,
             "lastplayed": util.parse_lastplayed(g.get("lastplayed")),
             "lastplayedRaw": g.get("lastplayed"),
             "size": util.parse_size(g.get("size_bytes")),

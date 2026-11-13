@@ -48,6 +48,7 @@ def api_update_game(slug):
 
     data = request.get_json(silent=True) or {}
     lastplayed = data.get("lastplayed")
+    # Lutris stores playtime as decimal hours.
     playtime = data.get("playtime")
     has_completed = "completed_at" in data
     completed_at = data.get("completed_at")

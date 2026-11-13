@@ -562,7 +562,8 @@ function openEditModal() {
     document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name + suffix;
     editLastplayed.value = toLocalInput(currentGame.lastplayedRaw);
     editLastplayed.disabled = readOnly;
-    const totalMin = Math.round(Number(currentGame.playtimeRaw) || 0);
+    // playtimeRaw is decimal hours for every source.
+    const totalMin = Math.round((Number(currentGame.playtimeRaw) || 0) * 60);
     editHours.value = Math.floor(totalMin / 60);
     editHours.disabled = readOnly;
     editMins.value = totalMin % 60;
@@ -591,7 +592,8 @@ document.getElementById('editSave').addEventListener('click', async () => {
         const lastplayed = editLastplayed.value ? Math.floor(new Date(editLastplayed.value).getTime() / 1000) : 0;
         const hours = parseInt(editHours.value, 10) || 0;
         const mins = parseInt(editMins.value, 10) || 0;
-        const playtime = hours * 60 + mins;
+        // Lutris stores playtime as decimal hours.
+        const playtime = (hours * 60 + mins) / 60;
         url = '/api/games/' + encodeURIComponent(currentGame.key);
         body = JSON.stringify({ lastplayed, playtime, completed_at });
     }
