@@ -127,7 +127,8 @@ emulator_root = "/mnt/nas/Games/emulators"
 
 # Library cache lifetime and periodic background refresh. Durations accept
 # "30s" / "10m" / "6h" / "1d" (or plain seconds); refresh_interval = 0 disables
-# the periodic rebuild. Your own edits invalidate the cache immediately.
+# the periodic rebuild. Your own edits invalidate the cache immediately, and
+# changes made in Lutris itself are picked up on the next request.
 # cache_ttl = "10m"
 # refresh_interval = "6h"
 
@@ -157,6 +158,9 @@ Lutris's own files are used in place and never moved:
 `~/.config/lutris/games/`. The only thing we write back to `pga.db` is the
 native play-time/last-played fields when you edit a Lutris game; our own
 completion/size data lives in `lutris.db`.
+
+Games added, edited, or removed directly in Lutris are detected from `pga.db`
+and reflected on the next UI load or action, or when you return to the tab.
 
 Nothing is written to Steam — play time and collections are only read.
 

@@ -6,6 +6,8 @@ database and the emulator ROM tree, so it is done rarely and reused. A short TTL
 plus stale-while-revalidate keeps requests fast: after the TTL a stale copy is
 served immediately while a background thread rebuilds. Writes made by the server
 call :func:`invalidate` (full rebuild) or :func:`set_completed` (in-place edit).
+The Lutris database is also fingerprinted on each lookup, so games added, edited
+or removed in Lutris itself show up on the next request.
 
 Two helpers move the expensive work off the request path: :func:`warm` populates
 the cache at startup and :func:`start_background_refresh` rebuilds it on an
@@ -13,6 +15,8 @@ interval, so requests are almost always pure cache reads. Builds are serialized
 by a gate and each source reports its own timing.
 """
 
+import os
+import sqlite3
 import time
 import logging
 import threading
@@ -25,9 +29,84 @@ import emulator_source
 
 logger = logging.getLogger(__name__)
 
-_state = {"games": None, "built_at": 0.0, "refreshing": False, "invalidated_at": 0.0}
+_state = {"games": None, "built_at": 0.0, "refreshing": False,
+          "invalidated_at": 0.0, "lutris_sig": None}
 _lock = threading.Lock()          # guards _state
 _build_gate = threading.Lock()    # serializes builds (single-flight)
+
+_watch_conn = None                # persistent read-only pga.db watcher
+_watch_ino = None
+_watch_lock = threading.Lock()
+
+
+def _close_watch():
+    global _watch_conn, _watch_ino
+    with _watch_lock:
+        if _watch_conn is not None:
+            try:
+                _watch_conn.close()
+            except sqlite3.Error:
+                pass
+        _watch_conn = None
+        _watch_ino = None
+
+
+def _lutris_data_version():
+    """Return pga.db's PRAGMA data_version, or None if unavailable."""
+    global _watch_conn, _watch_ino
+    path = settings.LUTRIS_DATABASE
+    try:
+        st = os.stat(path)
+    except OSError:
+        _close_watch()
+        return None
+    with _watch_lock:
+        if _watch_conn is None or _watch_ino != st.st_ino:
+            if _watch_conn is not None:
+                try:
+                    _watch_conn.close()
+                except sqlite3.Error:
+                    pass
+            try:
+                _watch_conn = sqlite3.connect(
+                    f"file:{path}?mode=ro", uri=True, timeout=0.5,
+                    check_same_thread=False)
+                _watch_ino = st.st_ino
+            except sqlite3.Error:
+                _watch_conn = None
+                _watch_ino = None
+                return None
+        try:
+            return _watch_conn.execute("PRAGMA data_version").fetchone()[0]
+        except sqlite3.Error:
+            try:
+                _watch_conn.close()
+            except sqlite3.Error:
+                pass
+            _watch_conn = None
+            _watch_ino = None
+            return None
+
+
+def _lutris_signature():
+    """Fingerprint pga.db content and identity, or None if Lutris is disabled."""
+    if not settings.LUTRIS_ENABLED:
+        _close_watch()
+        return None
+    stats = []
+    for path in (settings.LUTRIS_DATABASE, settings.LUTRIS_DATABASE + "-wal"):
+        try:
+            st = os.stat(path)
+            stats.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            stats.append(None)
+    return (tuple(stats), _lutris_data_version())
+
+
+def _lutris_changed():
+    current = _lutris_signature()
+    with _lock:
+        return _state["lutris_sig"] != current
 
 
 def load_steam_games(lutris_cats=None):
@@ -151,9 +230,12 @@ def _build_and_install(force=False):
         if not force:
             with _lock:
                 games = _state["games"]
-                if games is not None and (time.monotonic() - _state["built_at"]) < settings.LIBRARY_CACHE_TTL:
-                    return games
+                fresh = (games is not None
+                         and (time.monotonic() - _state["built_at"]) < settings.LIBRARY_CACHE_TTL)
+            if fresh and not _lutris_changed():
+                return games
         started = time.monotonic()
+        sig_before = _lutris_signature()
         conn = None
         if settings.LUTRIS_ENABLED:
             conn = lutris_source.connect_db()
@@ -170,7 +252,10 @@ def _build_and_install(force=False):
             if install:
                 _state["games"] = games
                 _state["built_at"] = time.monotonic()
+                _state["lutris_sig"] = sig_before
         if install:
+            if _lutris_signature() != sig_before:
+                logger.info("Lutris database changed during build; next request will refresh")
             logger.info("Library cache ready in %.3fs (%d games)", elapsed, len(games))
         else:
             logger.info("Library build (%.3fs) discarded: cache was invalidated mid-build", elapsed)
@@ -217,6 +302,12 @@ def start_background_refresh(interval=None):
 
 def get_all():
     """Return the full merged game list, or None if the Lutris DB is missing."""
+    # Detect games added/edited/removed in Lutris itself, without waiting for TTL.
+    if _lutris_changed():
+        with _lock:
+            has_cache = _state["games"] is not None
+        if has_cache:
+            invalidate()
     with _lock:
         games = _state["games"]
         fresh = games is not None and (time.monotonic() - _state["built_at"]) < settings.LIBRARY_CACHE_TTL

@@ -461,6 +461,20 @@ async function loadGames() {
     render();
 }
 
+async function refreshLibrary() {
+    await loadCategories();
+    await loadGames();
+    if (!currentGame) return;
+    const idx = games.findIndex(g => g.source === currentGame.source && g.key === currentGame.key);
+    if (idx !== -1) {
+        selectGame(idx, grid.querySelectorAll('.card')[idx]);
+    } else {
+        currentGame = null;
+        detail.innerHTML = '<p class="row" style="color:var(--muted)">Select a game to see details</p>';
+        closeDetail();
+    }
+}
+
 function render() {
     grid.classList.toggle('banner', state.view === 'banner');
     if (!games.length) {
@@ -658,18 +672,7 @@ document.getElementById('editSave').addEventListener('click', async () => {
     });
     if (res.ok) {
         closeEditModal();
-        await loadCategories();
-        await loadGames();
-        // reselect the same game to refresh the panel
-        const idx = games.findIndex(g => g.source === currentGame.source && g.key === currentGame.key);
-        if (idx !== -1) {
-            selectGame(idx, grid.querySelectorAll('.card')[idx]);
-        } else {
-            // The game left the current category filter.
-            currentGame = null;
-            detail.innerHTML = '<p class="row" style="color:var(--muted)">Select a game to see details</p>';
-            closeDetail();
-        }
+        await refreshLibrary();
     } else {
         let message = 'Failed to save changes';
         try {
@@ -901,6 +904,13 @@ if (logoutForm) {
         logoutForm.submit();
     });
 }
+
+// Re-check pga.db when the user comes back from Lutris or another tab.
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (document.querySelector('.modal.show')) return;
+    refreshLibrary().catch(() => {});
+});
 
 loadCategories();
 loadGames();
