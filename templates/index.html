@@ -206,6 +206,7 @@ aside li button.active { background: var(--accent); color: #fff; }
 .modal-content {
     background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
     padding: 20px; width: 100%; max-width: 480px; box-shadow: 0 10px 40px rgba(0,0,0,.5);
+    max-height: 90vh; overflow-y: auto;
 }
 .modal-content h2 { margin: 0 0 16px; font-size: 18px; }
 .modal-content label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
@@ -220,6 +221,18 @@ aside li button.active { background: var(--accent); color: #fff; }
 .playtime-row { display: flex; align-items: center; gap: 8px; }
 .playtime-row input { flex: 1; }
 .playtime-row span { color: var(--muted); }
+.category-checks {
+    max-height: 160px; overflow-y: auto; padding: 6px 10px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--panel2);
+}
+.category-checks label {
+    display: flex; align-items: center; gap: 8px; margin: 4px 0;
+    color: var(--text); font-size: 14px; cursor: pointer;
+}
+.category-checks input[type="checkbox"] {
+    width: auto; margin: 0; accent-color: var(--accent);
+}
+.category-empty { color: var(--muted); font-size: 13px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 .btn { padding: 9px 16px; border-radius: 8px; border: none; font-size: 14px; cursor: pointer; }
 .btn.primary { background: var(--accent); color: #fff; }
@@ -297,6 +310,10 @@ aside li button.active { background: var(--accent); color: #fff; }
             <span>h</span>
             <input type="number" id="editMins" min="0" max="59" step="1" placeholder="Min">
             <span>m</span>
+        </div>
+        <div id="editCategoryWrap" hidden>
+            <label>Categories</label>
+            <div id="editCategories" class="category-checks"></div>
         </div>
         <label for="editCompleted">Completed on</label>
         <input type="date" id="editCompleted">
@@ -385,14 +402,20 @@ async function loadCategories() {
     const res = await apiFetch('/api/categories');
     const data = await res.json();
     const cats = data.categories;
+    const names = new Set(cats.map(c => c.name));
+    if (state.category !== 'all' && !names.has(state.category)) {
+        state.category = 'all';
+    }
     const list = document.getElementById('catList');
     list.innerHTML = '';
     const allBtn = document.createElement('li');
-    allBtn.innerHTML = `<button data-cat="all" class="active">All Games <span class="count">${data.total}</span></button>`;
+    const allActive = state.category === 'all' ? ' active' : '';
+    allBtn.innerHTML = `<button data-cat="all" class="${allActive}">All Games <span class="count">${data.total}</span></button>`;
     list.appendChild(allBtn);
     for (const c of cats) {
         const li = document.createElement('li');
-        li.innerHTML = `<button data-cat="${c.name}">${esc(c.name)} <span class="count">${c.count}</span></button>`;
+        const active = state.category === c.name ? ' active' : '';
+        li.innerHTML = `<button data-cat="${esc(c.name)}" class="${active}">${esc(c.name)} <span class="count">${c.count}</span></button>`;
         list.appendChild(li);
     }
     list.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
@@ -539,6 +562,9 @@ const editLastplayed = document.getElementById('editLastplayed');
 const editHours = document.getElementById('editHours');
 const editMins = document.getElementById('editMins');
 const editCompleted = document.getElementById('editCompleted');
+const editCategoryWrap = document.getElementById('editCategoryWrap');
+const editCategories = document.getElementById('editCategories');
+let editCategoriesLoaded = false;
 
 function toLocalInput(ts) {
     if (!ts) return '';
@@ -554,9 +580,26 @@ function toDateInput(ts) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function openEditModal() {
+async function loadEditCategories(selected) {
+    editCategoriesLoaded = false;
+    const selectedSet = new Set(selected);
+    try {
+        const res = await apiFetch('/api/lutris/categories');
+        if (!res.ok) throw new Error('failed to load categories');
+        const names = (await res.json()).categories || [];
+        editCategories.innerHTML = names.length
+            ? names.map(n => `<label><input type="checkbox" value="${esc(n)}"${selectedSet.has(n) ? ' checked' : ''}> <span>${esc(n)}</span></label>`).join('')
+            : '<span class="category-empty">No Lutris categories</span>';
+        editCategoriesLoaded = true;
+    } catch (_) {
+        editCategories.innerHTML = '<span class="category-empty">Could not load categories</span>';
+    }
+}
+
+async function openEditModal() {
     if (!currentGame) return;
-    const readOnly = currentGame.source === 'steam' || currentGame.source === 'emulator';
+    const isLutris = currentGame.source === 'lutris';
+    const readOnly = !isLutris;
     const suffix = currentGame.source === 'steam' ? ' (Steam)'
         : (currentGame.source === 'emulator' ? ' (Emulator)' : '');
     document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name + suffix;
@@ -569,6 +612,11 @@ function openEditModal() {
     editMins.value = totalMin % 60;
     editMins.disabled = readOnly;
     editCompleted.value = toDateInput(currentGame.completedAtRaw);
+    editCategoryWrap.hidden = !isLutris;
+    editCategoriesLoaded = false;
+    if (isLutris) {
+        await loadEditCategories(currentGame.categories || []);
+    }
     editModal.classList.add('show');
 }
 
@@ -594,8 +642,14 @@ document.getElementById('editSave').addEventListener('click', async () => {
         const mins = parseInt(editMins.value, 10) || 0;
         // Lutris stores playtime as decimal hours.
         const playtime = (hours * 60 + mins) / 60;
+        const payload = { lastplayed, playtime, completed_at };
+        if (editCategoriesLoaded) {
+            payload.categories = Array.from(
+                editCategories.querySelectorAll('input[type="checkbox"]:checked')
+            ).map(cb => cb.value);
+        }
         url = '/api/games/' + encodeURIComponent(currentGame.key);
-        body = JSON.stringify({ lastplayed, playtime, completed_at });
+        body = JSON.stringify(payload);
     }
     const res = await apiFetch(url, {
         method: 'POST',
@@ -604,12 +658,25 @@ document.getElementById('editSave').addEventListener('click', async () => {
     });
     if (res.ok) {
         closeEditModal();
+        await loadCategories();
         await loadGames();
         // reselect the same game to refresh the panel
         const idx = games.findIndex(g => g.source === currentGame.source && g.key === currentGame.key);
-        if (idx !== -1) selectGame(idx, grid.querySelectorAll('.card')[idx]);
+        if (idx !== -1) {
+            selectGame(idx, grid.querySelectorAll('.card')[idx]);
+        } else {
+            // The game left the current category filter.
+            currentGame = null;
+            detail.innerHTML = '<p class="row" style="color:var(--muted)">Select a game to see details</p>';
+            closeDetail();
+        }
     } else {
-        alert('Failed to save changes');
+        let message = 'Failed to save changes';
+        try {
+            const err = await res.json();
+            if (err.error) message = err.error;
+        } catch (_) { /* ignore */ }
+        alert(message);
     }
 });
 

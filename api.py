@@ -52,6 +52,8 @@ def api_update_game(slug):
     playtime = data.get("playtime")
     has_completed = "completed_at" in data
     completed_at = data.get("completed_at")
+    has_categories = "categories" in data
+    categories = data.get("categories")
 
     # Validate inputs
     if lastplayed is not None:
@@ -71,8 +73,17 @@ def api_update_game(slug):
             completed_at = int(completed_at)
         except (TypeError, ValueError):
             return jsonify({"error": "Invalid completed_at value"}), 400
+    if has_categories:
+        if not isinstance(categories, list):
+            return jsonify({"error": "categories must be a list of names"}), 400
+        if any(not isinstance(c, str) for c in categories):
+            return jsonify({"error": "category names must be strings"}), 400
+        categories = list(dict.fromkeys(
+            c.strip() for c in categories if c.strip()
+        ))
 
-    if lastplayed is None and playtime is None and not has_completed:
+    if (lastplayed is None and playtime is None
+            and not has_completed and not has_categories):
         return jsonify({"error": "No fields to update"}), 400
 
     conn = sqlite3.connect(settings.LUTRIS_DATABASE)
@@ -82,6 +93,14 @@ def api_update_game(slug):
         if row is None:
             conn.close()
             return jsonify({"error": "Game not found"}), 404
+        if has_categories:
+            known = {r["name"]: r["id"]
+                     for r in conn.execute("SELECT id, name FROM categories")}
+            unknown = [c for c in categories if c not in known]
+            if unknown:
+                return jsonify({
+                    "error": "Unknown Lutris category: " + ", ".join(unknown)
+                }), 400
         sets = []
         params = []
         if lastplayed is not None:
@@ -93,6 +112,14 @@ def api_update_game(slug):
         if sets:
             params.append(slug)
             conn.execute("UPDATE games SET " + ", ".join(sets) + " WHERE slug = ?", params)
+        if has_categories:
+            conn.execute("DELETE FROM games_categories WHERE game_id = ?",
+                         (row["id"],))
+            for name in categories:
+                conn.execute(
+                    "INSERT INTO games_categories (game_id, category_id) VALUES (?, ?)",
+                    (row["id"], known[name]),
+                )
         conn.commit()
     finally:
         conn.close()
@@ -241,6 +268,24 @@ def api_categories():
     cats = [{"name": n, "count": c}
             for n, c in sorted(counts.items(), key=lambda x: x[0].lower())]
     return jsonify({"categories": cats, "total": len(games)})
+
+
+@bp.route("/api/lutris/categories")
+def api_lutris_categories():
+    """List existing Lutris categories for the edit dialog."""
+    if not settings.LUTRIS_ENABLED:
+        return jsonify({"categories": []})
+    conn = lutris_source.connect_db()
+    if conn is None:
+        return jsonify({"categories": []})
+    try:
+        names = lutris_source.category_names(conn)
+    except sqlite3.Error as exc:
+        logger.exception("Failed to list Lutris categories")
+        return jsonify({"error": str(exc)}), 500
+    finally:
+        conn.close()
+    return jsonify({"categories": sorted(names, key=str.lower)})
 
 
 # --- Assets -----------------------------------------------------------------

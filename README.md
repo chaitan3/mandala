@@ -17,8 +17,9 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
 - **Detail panel** with play time, size, completion, and async
   HowLongToBeat + OpenCritic data (cached in memory), with links to the source
   pages.
-- **Editing**: completion (and, for Lutris games, last-played/play-time).
-  Steam and emulator sources are read-only apart from completion.
+- **Editing**: completion (and, for Lutris games, last-played/play-time and
+  category membership using existing Lutris categories). Steam and emulator
+  sources are read-only apart from completion.
 - **Add game** for Lutris (name + executable), with background cover fetching.
 - **Artwork**: emulator covers come from SteamGridDB; Lutris covers come from
   SteamGridDB, preferring the official Steam CDN when the game maps to a Steam
