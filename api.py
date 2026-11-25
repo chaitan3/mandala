@@ -25,8 +25,12 @@ bp = Blueprint("api", __name__)
 
 @bp.route("/api/meta")
 def api_meta():
-    """Return cached HLTB/OpenCritic meta for a game, or kick off an async fetch."""
-    return jsonify(metadata.lookup(request.args.get("name")))
+    """Return persisted HLTB/OpenCritic meta, or start a background fetch."""
+    return jsonify(metadata.lookup(
+        request.args.get("name"),
+        source=request.args.get("source") or None,
+        key=request.args.get("key") or None,
+    ))
 
 
 # --- Games ------------------------------------------------------------------
@@ -38,7 +42,10 @@ def api_games():
     if category == "all":
         category = None
 
-    return jsonify(library.query(name_filter, category))
+    games = library.query(name_filter, category)
+    if games is not None:
+        metadata.attach_scores(games)
+    return jsonify(games)
 
 
 @bp.route("/api/games/<slug>", methods=["POST"])
@@ -213,6 +220,8 @@ def api_add_game():
 
     # Compute the game's size in the background (does not block the response).
     lutris_source.compute_size_async(slug, exe_rel)
+    # Prefetch HLTB/OpenCritic metadata and record the game->title link.
+    metadata.ensure_async(source="lutris", key=slug, name=name)
 
     library.invalidate()
     return jsonify({"ok": True, "slug": slug, "name": name, "exe": exe_rel})

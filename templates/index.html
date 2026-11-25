@@ -269,6 +269,8 @@ aside li button.active { background: var(--accent); color: #fff; }
         <select id="sortBy" aria-label="Sort by">
             <option value="lastplayed">Last played</option>
             <option value="playtime">Playtime</option>
+            <option value="hltb">HLTB Main</option>
+            <option value="opencritic">OpenCritic</option>
             <option value="size">Size</option>
             <option value="completed">Completed</option>
             <option value="name">Name</option>
@@ -431,6 +433,8 @@ function sortValue(g) {
     const key = {
         lastplayed: 'lastplayedRaw',
         playtime: 'playtimeRaw',
+        hltb: 'hltbMain',
+        opencritic: 'opencritic',
         size: 'sizeBytes',
         completed: 'completedAtRaw'
     }[state.sort];
@@ -545,7 +549,7 @@ function renderMeta(d) {
 }
 
 async function loadMeta(g) {
-    const url = `/api/meta?key=${encodeURIComponent(g.key)}&name=${encodeURIComponent(g.name || '')}`;
+    const url = `/api/meta?source=${encodeURIComponent(g.source || '')}&key=${encodeURIComponent(g.key)}&name=${encodeURIComponent(g.name || '')}`;
     for (let tries = 0; tries < 20; tries++) {
         // Abort if the user has selected a different game.
         if (!currentGame || currentGame.key !== g.key || currentGame.source !== g.source) return;

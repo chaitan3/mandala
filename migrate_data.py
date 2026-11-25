@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Move this app's data between data-folder names and into the new layout.
 
-Our data (sidecar DBs, art caches, config file with the SteamGridDB key) lives
-under ``$XDG_DATA_HOME/<APP_NAME>`` (default ``~/.local/share/mandala``).
+Our data (sidecar DBs, metadata cache, art caches, config file with the
+SteamGridDB key) lives under ``$XDG_DATA_HOME/<APP_NAME>`` (default
+``~/.local/share/mandala``).
 The sidecars used to live inside Lutris's own data folder, and Lutris overrides
 (completion dates and sizes) used to be a ``game_extra`` table inside ``pga.db``;
 this script consolidates everything.
@@ -25,7 +26,10 @@ import argparse
 import settings
 
 # Everything this app owns inside its data directory (see settings.py).
-APP_ITEMS = ["steam.db", "lutris.db", "emulators.db", "steamcache", "emulatorcache", "config.toml"]
+APP_ITEMS = [
+    "steam.db", "lutris.db", "emulators.db", "metadata.db",
+    "steamcache", "emulatorcache", "config.toml",
+]
 LEGACY_KEY = "apikey.txt"
 SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
 

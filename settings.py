@@ -44,6 +44,7 @@ STEAM_EXTRA_DB = os.path.join(APP_DATA_DIR, "steam.db")
 STEAM_CACHE_DIR = os.path.join(APP_DATA_DIR, "steamcache")
 LUTRIS_EXTRA_DB = os.path.join(APP_DATA_DIR, "lutris.db")
 EMULATOR_DB = os.path.join(APP_DATA_DIR, "emulators.db")
+METADATA_DB = os.path.join(APP_DATA_DIR, "metadata.db")
 EMULATOR_CACHE_DIR = os.path.join(APP_DATA_DIR, "emulatorcache")
 
 # ---------------------------------------------------------------------------

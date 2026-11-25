@@ -13,10 +13,10 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
   - **Emulator** — treats a folder tree (one folder per console, e.g. `ps2/`,
     `switch/`) as a library.
 - **Cover/banner grid** with search, a category sidebar, and sorting by last
-  played / playtime / size / completion / name.
+  played / playtime / HLTB Main / OpenCritic / size / completion / name.
 - **Detail panel** with play time, size, completion, and async
-  HowLongToBeat + OpenCritic data (cached in memory), with links to the source
-  pages.
+  HowLongToBeat + OpenCritic data (persisted in `metadata.db`), with links to
+  the source pages.
 - **Editing**: completion (and, for Lutris games, last-played/play-time and
   category membership using existing Lutris categories). Steam and emulator
   sources are read-only apart from completion.
@@ -150,6 +150,7 @@ The app keeps its own files in a single folder, `<XDG_DATA_HOME>/mandala/`
 | `lutris.db` | Lutris completion + size overrides (keyed by slug) |
 | `steam.db` | Steam completion overrides |
 | `emulators.db` | Emulator completion overrides + cached sizes |
+| `metadata.db` | HLTB/OpenCritic metadata, shared across sources |
 | `steamcache/` | Downloaded Steam art |
 | `emulatorcache/` | Downloaded emulator art |
 
@@ -174,10 +175,10 @@ env/bin/python migrate_data.py --old-name lutris-sync --new-name mandala --dry-r
 env/bin/python migrate_data.py --old-name lutris-sync --new-name mandala
 ```
 
-This moves `config.toml`, the sidecar databases, and the art caches. Auth
-settings and the session secret move with the config, so existing sessions stay
-valid. If the old folder exists and the new config is missing, the app logs a
-warning instead of silently starting empty.
+This moves `config.toml`, the sidecar databases, the metadata cache, and the
+art caches. Auth settings and the session secret move with the config, so
+existing sessions stay valid. If the old folder exists and the new config is
+missing, the app logs a warning instead of silently starting empty.
 
 ## Authentication (optional)
 
@@ -221,7 +222,25 @@ env/bin/python emulator_source.py
 env/bin/python emulator_source.py --sizes
 env/bin/python emulator_source.py --fetch-art
 env/bin/python emulator_source.py --dry-run --sizes
+
+# Metadata: fill missing HLTB/OpenCritic data and retry unsuccessful lookups
+env/bin/python metadata.py --sync
+env/bin/python metadata.py --missing
+env/bin/python metadata.py --stale
+
+# Re-fetch every title (successful metadata is kept indefinitely otherwise)
+env/bin/python metadata.py --all --force
+
+# Limit to one source / a few titles, or inspect without fetching
+env/bin/python metadata.py --source steam --limit 20 --dry-run
 ```
+
+Successful HLTB/OpenCritic values never expire automatically. The batch script
+deduplicates by normalized title, fetches each title once, stores results in
+`metadata.db`, and uses `--delay` (default 1 second) to avoid hammering the
+services. `--sync` (the default) fills missing data and retries previously
+unsuccessful lookups; `--missing` only considers never-attempted titles, and
+`--stale` only retries rows without successful data.
 
 ## Debugging help
 
