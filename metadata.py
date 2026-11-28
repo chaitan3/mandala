@@ -72,6 +72,21 @@ _HLTB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 _HLTB_HEADERS = {"User-Agent": _HLTB_UA, "Referer": _HLTB_BASE}
 
 
+def _search_name(name):
+    """Normalize a title before sending it to HLTB/OpenCritic.
+
+    Drop trademark marks (including superscript TM), colons and apostrophes;
+    apostrophes are removed rather than replaced so contractions stay joined.
+    """
+    name = (name or "").replace("\u2122", " ")
+    name = name.replace("\ufe0e", "").replace("\ufe0f", "")
+    name = name.replace("\u1d40", "").replace("\u1d39", "")
+    name = name.replace(":", " ").replace("\uff1a", " ")
+    for ch in ("'", "\u2019", "\u2018", "\u02bc", "\u2032"):
+        name = name.replace(ch, "")
+    return re.sub(r"\s+", " ", name).strip()
+
+
 # --- External lookups -------------------------------------------------------
 
 def _hltb_find_search_url():
@@ -103,6 +118,9 @@ def _hltb_find_search_url():
 
 def _hltb_lookup(name):
     """Return {main, mainPlus, url} from HowLongToBeat, or None."""
+    search_name = _search_name(name)
+    if not search_name:
+        return None
     search_url = _hltb_find_search_url()
     if not search_url:
         return None
@@ -122,7 +140,7 @@ def _hltb_lookup(name):
         return None
     payload = {
         "searchType": "games",
-        "searchTerms": name.split(),
+        "searchTerms": search_name.split(),
         "searchPage": 1,
         "size": 20,
         "searchOptions": {
@@ -176,10 +194,13 @@ def _slugify(name):
 
 def _opencritic_lookup(name):
     """Return {score, url} from OpenCritic, or None."""
+    search_name = _search_name(name)
+    if not search_name:
+        return None
     try:
         import requests
         r = requests.get(
-            _OPCRITIC_BASE + "/api/game/search?criteria=" + urllib.parse.quote(name),
+            _OPCRITIC_BASE + "/api/game/search?criteria=" + urllib.parse.quote(search_name),
             headers={"Authorization": _OPCRITIC_AUTH, "Accept": "application/json"},
             timeout=15,
         )
