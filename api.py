@@ -44,7 +44,9 @@ def api_meta_refresh():
     if not metadata.refresh_async(
             data.get("source") or None,
             data.get("key") or None,
-            name):
+            name,
+            service=data.get("service") or None,
+            service_id=data.get("service_id") or None):
         return jsonify({"error": "Could not start metadata refresh"}), 500
     return jsonify({"status": "pending"})
 
@@ -61,6 +63,7 @@ def api_games():
     games = library.query(name_filter, category)
     if games is not None:
         metadata.attach_scores(games)
+        metadata.attach_release_dates(games)
     return jsonify(games)
 
 

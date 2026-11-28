@@ -2,6 +2,7 @@
 """Small shared helpers: value formatting, name normalization and SQLite checks."""
 
 import re
+from datetime import date, datetime, timezone
 
 
 def parse_playtime(raw):
@@ -45,10 +46,31 @@ def parse_lastplayed(raw):
         return None
     if ts <= 0:
         return None
-    from datetime import datetime
     dt = datetime.fromtimestamp(ts)
     # e.g. "May 12, 2026" (no leading zero on the day)
     return f"{dt.strftime('%b')} {dt.day}, {dt.year}"
+
+
+def parse_iso_date(raw):
+    """Format an ISO date (YYYY-MM-DD...) as e.g. 'May 12, 2026'."""
+    if not raw:
+        return None
+    try:
+        d = date.fromisoformat(str(raw)[:10])
+    except (TypeError, ValueError):
+        return None
+    return f"{d.strftime('%b')} {d.day}, {d.year}"
+
+
+def iso_date_timestamp(raw):
+    """Return midnight UTC for an ISO date as a unix timestamp."""
+    if not raw:
+        return None
+    try:
+        d = date.fromisoformat(str(raw)[:10])
+    except (TypeError, ValueError):
+        return None
+    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
 
 
 def parse_size(size_bytes):

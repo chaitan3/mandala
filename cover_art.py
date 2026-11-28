@@ -9,6 +9,7 @@ import urllib.parse
 import requests
 
 import settings
+import util
 
 logger = logging.getLogger(__name__)
 
@@ -51,24 +52,74 @@ def set_api_key(api):
     return False
 
 
-def search_game(game, auth):
+def search_game(game, auth, exact_name=None):
     logger.debug("Searching for game: %s", game)
-    res = requests.get('https://www.steamgriddb.com/api/v2/search/autocomplete/' + game, headers=auth).json()
-    if not res.get("data"):
+    res = requests.get(
+        'https://www.steamgriddb.com/api/v2/search/autocomplete/' + game,
+        headers=auth, timeout=15,
+    ).json()
+    data = res.get("data") or []
+    if exact_name is not None:
+        target = util.norm_name(exact_name)
+        for item in data:
+            if util.norm_name(item.get("name")) == target:
+                return item
+        return None
+    if not data:
         logger.debug("No results found for game: %s", game)
         return None
-    return res["data"][0]
+    return data[0]
 
 
 def _get_steam_app_id(game_id, auth):
     res = requests.get(
         f'https://www.steamgriddb.com/api/v2/games/id/{game_id}?platformdata=steam',
-        headers=auth
+        headers=auth, timeout=15,
     ).json()
     platforms = res.get("data", {}).get("external_platform_data", {})
     steam = platforms.get("steam")
     if steam:
-        return int(steam[0].get("id"))
+        try:
+            return int(steam[0].get("id"))
+        except (TypeError, ValueError):
+            return None
+
+
+def resolve_steam_appid(name, source=None, key=None, service=None,
+                        service_id=None, auth=None, game_info=None):
+    """Resolve a Steam appid for a game.
+
+    Steam uses its key directly. Lutris uses service_id when the game is
+    Steam-linked, otherwise an exact-name SteamGridDB match. Emulator games
+    intentionally fall back to OpenCritic instead.
+    """
+    if source == "steam" and key:
+        return {"steam_appid": str(key), "sgdb_game_id": None,
+                "match_source": "steam"}
+    if source == "lutris" and service == "steam" and service_id:
+        return {"steam_appid": str(service_id), "sgdb_game_id": None,
+                "match_source": "lutris-service"}
+    if source != "lutris" or not name:
+        return None
+    if auth is None:
+        api_key = settings.STEAMGRIDDB_API_KEY
+        auth = {"Authorization": "Bearer " + api_key} if api_key else None
+    if not auth:
+        return None
+    if game_info is None:
+        game_info = search_game(urllib.parse.quote(name), auth, exact_name=name)
+    elif util.norm_name(game_info.get("name")) != util.norm_name(name):
+        return None
+    if not game_info:
+        return None
+    game_id = game_info.get("id")
+    if not game_id:
+        return None
+    appid = _get_steam_app_id(game_id, auth)
+    if not appid:
+        return None
+    return {"steam_appid": str(appid), "sgdb_game_id": game_id,
+            "match_source": "steamgriddb"}
 
 
 def _get_steam_cdn_base(steam_app_id):
@@ -258,7 +309,11 @@ def download_asset(slug, auth, asset_type, dim, path, official_only=False, verbo
     game_name = game_info.get("name", slug)
 
     if official_only:
-        steam_app_id = _get_steam_app_id(game_id, auth)
+        match = resolve_steam_appid(
+            game_name, source="lutris", name=game_name,
+            auth=auth, game_info=game_info,
+        )
+        steam_app_id = match.get("steam_appid") if match else None
         if steam_app_id:
             if _download_steam_official(steam_app_id, asset_type, filepath):
                 _log_download_result(game_name, game_id, steam_app_id, asset_type, "official", filepath)

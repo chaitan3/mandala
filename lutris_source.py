@@ -54,8 +54,11 @@ def get_games(conn, name_filter=None, category=None, hidden=False):
         params.append(category)
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    installed_col = ("g.installed_at"
+                     if util.column_exists(conn, "games", "installed_at")
+                     else "NULL")
     sql = ("SELECT g.id, g.slug, g.name, g.playtime, g.lastplayed, g.year, g.platform, "
-           "g.service, g.service_id "
+           "g.service, g.service_id, " + installed_col + " AS installed_at "
            "FROM games g {join}{where} ORDER BY g.name COLLATE NOCASE").format(
         join=join, where=where_sql)
 
@@ -81,7 +84,10 @@ def lutris_dict(g):
         "completedAtRaw": None,
         "year": g["year"],
         "platform": g["platform"],
+        "service": g["service"],
         "service_id": g["service_id"],
+        "addedAtRaw": g["installed_at"],
+        "addedAt": util.parse_lastplayed(g["installed_at"]),
         "categories": [],
     }
 

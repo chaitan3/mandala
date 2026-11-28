@@ -275,6 +275,7 @@ aside li button.active { background: var(--accent); color: #fff; }
             <option value="opencritic">OpenCritic</option>
             <option value="size">Size</option>
             <option value="completed">Completed</option>
+            <option value="release">Release date</option>
             <option value="name">Name</option>
         </select>
         <button id="sortDir" aria-label="Sort direction">↓</button>
@@ -438,7 +439,8 @@ function sortValue(g) {
         hltb: 'hltbMain',
         opencritic: 'opencritic',
         size: 'sizeBytes',
-        completed: 'completedAtRaw'
+        completed: 'completedAtRaw',
+        release: 'releaseTimestamp'
     }[state.sort];
     const v = g[key];
     return v == null ? 0 : Number(v) || 0;
@@ -519,6 +521,8 @@ function selectGame(i, card) {
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
         <div class="row"><span class="k">Size</span><span>${g.size || '—'}</span></div>
         <div class="row"><span class="k">Completed</span><span>${g.completedAt || 'No'}</span></div>
+        <div class="row"><span class="k">Released</span><span>${esc(g.releaseDate) || '—'}</span></div>
+        ${g.addedAt ? `<div class="row"><span class="k">Added</span><span>${esc(g.addedAt)}</span></div>` : ''}
         <div class="row"><span class="k">HLTB Main</span><span id="hltb-main">…</span></div>
         <div class="row"><span class="k">HLTB Main + Sides</span><span id="hltb-plus">…</span></div>
         <div class="row"><span class="k">OpenCritic</span><span id="oc-score">…</span></div>
@@ -601,11 +605,14 @@ async function refreshMetadata() {
             body: JSON.stringify({
                 source: game.source,
                 key: game.key,
-                name: game.name || ''
+                name: game.name || '',
+                service: game.service || null,
+                service_id: game.service_id || null
             })
         });
         if (!res.ok) throw new Error('refresh failed');
         await loadMeta(game, true);
+        await refreshLibrary();
     } catch (_) {
         alert('Failed to refresh metadata');
     } finally {

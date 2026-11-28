@@ -13,8 +13,9 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
   - **Emulator** — treats a folder tree (one folder per console, e.g. `ps2/`,
     `switch/`) as a library.
 - **Cover/banner grid** with search, a category sidebar, and sorting by last
-  played / playtime / HLTB Main / OpenCritic / size / completion / name.
-- **Detail panel** with play time, size, completion, and async
+  played / playtime / HLTB Main / OpenCritic / size / completion / release date /
+  name.
+- **Detail panel** with play time, size, completion, release date, and async
   HowLongToBeat + OpenCritic data (persisted in `metadata.db`), with links to
   the source pages and a per-game metadata refresh button.
 - **Editing**: completion (and, for Lutris games, last-played/play-time and
@@ -150,7 +151,7 @@ The app keeps its own files in a single folder, `<XDG_DATA_HOME>/mandala/`
 | `lutris.db` | Lutris completion + size overrides (keyed by slug) |
 | `steam.db` | Steam completion overrides |
 | `emulators.db` | Emulator completion overrides + cached sizes |
-| `metadata.db` | HLTB/OpenCritic metadata, shared across sources |
+| `metadata.db` | HLTB/OpenCritic metadata + release dates, shared across sources |
 | `steamcache/` | Downloaded Steam art |
 | `emulatorcache/` | Downloaded emulator art |
 
@@ -240,7 +241,9 @@ deduplicates by normalized title, fetches each title once, stores results in
 `metadata.db`, and uses `--delay` (default 1 second) to avoid hammering the
 services. `--sync` (the default) fills missing data and retries previously
 unsuccessful lookups; `--missing` only considers never-attempted titles, and
-`--stale` only retries rows without successful data.
+`--stale` only retries rows without successful data. `--sync` also fills
+missing release dates from the Steam Store API, falling back to OpenCritic;
+`--all` refreshes them.
 
 ## Debugging help
 
