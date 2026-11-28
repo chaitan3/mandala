@@ -55,6 +55,8 @@ CREATE INDEX IF NOT EXISTS game_meta_name_key ON game_meta(name_key);
 
 _meta_inflight = set()          # (name_key, service) currently being fetched
 _inflight_lock = threading.Lock()
+_force_refresh = set()          # name_keys with a manual refresh in progress
+_force_lock = threading.Lock()
 _hltb_search_url = None         # HLTB's search endpoint, discovered from its JS
 _schema_path = None
 _schema_lock = threading.Lock()
@@ -326,6 +328,21 @@ def _fetch_worker(name_key, name, services):
                 _meta_inflight.discard((name_key, service))
 
 
+def _is_refreshing(name_key):
+    with _force_lock:
+        return name_key in _force_refresh
+
+
+def _refresh_worker(name_key, name):
+    try:
+        _fetch_game_meta(name_key, name, {"hltb", "opencritic"})
+    except Exception:  # noqa: BLE001
+        logger.exception("Metadata refresh failed for %s", name)
+    finally:
+        with _force_lock:
+            _force_refresh.discard(name_key)
+
+
 def _fetch_game_meta(name_key, name, services):
     """Fetch the requested services and persist their results/status."""
     results = {}
@@ -399,12 +416,14 @@ def _write_results(name_key, query_name, results):
 
 # --- Public API -------------------------------------------------------------
 
-def lookup(name, source=None, key=None):
+def lookup(name, source=None, key=None, force_pending=False):
     """Return {'status': 'ready'|'pending', 'data': {...}} for a game."""
     name = (name or "").strip()
     if not name:
         return {"status": "ready", "data": {}}
     name_key = util.norm_name(name)
+    if force_pending and _is_refreshing(name_key):
+        return {"status": "pending"}
     conn = _connect()
     try:
         _upsert_game(conn, source, key, name)
@@ -454,6 +473,31 @@ def ensure_async(source, key, name):
         services.add("opencritic")
     if services:
         _start_fetch(name_key, name, services)
+
+
+def refresh_async(source, key, name):
+    """Force HLTB and OpenCritic to be re-fetched for a game."""
+    name = (name or "").strip()
+    if not name:
+        return False
+    name_key = util.norm_name(name)
+    try:
+        conn = _connect()
+        try:
+            _upsert_game(conn, source, key, name)
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        logger.exception("Cannot record metadata for %s", name)
+        return False
+    with _force_lock:
+        if name_key in _force_refresh:
+            return True
+        _force_refresh.add(name_key)
+    threading.Thread(target=_refresh_worker, args=(name_key, name),
+                     daemon=True).start()
+    return True
 
 
 def attach_scores(games):

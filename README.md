@@ -16,7 +16,7 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
   played / playtime / HLTB Main / OpenCritic / size / completion / name.
 - **Detail panel** with play time, size, completion, and async
   HowLongToBeat + OpenCritic data (persisted in `metadata.db`), with links to
-  the source pages.
+  the source pages and a per-game metadata refresh button.
 - **Editing**: completion (and, for Lutris games, last-played/play-time and
   category membership using existing Lutris categories). Steam and emulator
   sources are read-only apart from completion.

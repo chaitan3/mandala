@@ -192,12 +192,14 @@ aside li button.active { background: var(--accent); color: #fff; }
     }
     #sortControls { display: none; }
 }
-#edit-btn {
+#edit-btn, #refresh-meta-btn {
     margin-top: 16px; width: 100%; padding: 10px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--panel2); color: var(--text);
     font-size: 14px; cursor: pointer;
 }
-#edit-btn:hover { border-color: var(--accent); }
+#edit-btn:hover, #refresh-meta-btn:hover { border-color: var(--accent); }
+#refresh-meta-btn { margin-top: 8px; }
+#refresh-meta-btn:disabled { opacity: .6; cursor: default; }
 .modal {
     display: none; position: fixed; inset: 0; z-index: 100;
     background: rgba(0,0,0,.6); align-items: center; justify-content: center; padding: 16px;
@@ -520,9 +522,11 @@ function selectGame(i, card) {
         <div class="row"><span class="k">HLTB Main</span><span id="hltb-main">…</span></div>
         <div class="row"><span class="k">HLTB Main + Sides</span><span id="hltb-plus">…</span></div>
         <div class="row"><span class="k">OpenCritic</span><span id="oc-score">…</span></div>
-        <button id="edit-btn">✏️ Edit</button>`;
+        <button id="edit-btn">✏️ Edit</button>
+        <button id="refresh-meta-btn">↻ Refresh metadata</button>`;
     document.getElementById('detail-close').addEventListener('click', closeDetail);
     document.getElementById('edit-btn').addEventListener('click', openEditModal);
+    document.getElementById('refresh-meta-btn').addEventListener('click', refreshMetadata);
     loadMeta(g);
     if (isMobile()) openDetail();
 }
@@ -548,8 +552,8 @@ function renderMeta(d) {
         ? `<a href="${esc(d.opencriticUrl)}" target="_blank" rel="noopener">${d.opencritic}</a>` : '—';
 }
 
-async function loadMeta(g) {
-    const url = `/api/meta?source=${encodeURIComponent(g.source || '')}&key=${encodeURIComponent(g.key)}&name=${encodeURIComponent(g.name || '')}`;
+async function loadMeta(g, forceRefresh = false) {
+    const url = `/api/meta?source=${encodeURIComponent(g.source || '')}&key=${encodeURIComponent(g.key)}&name=${encodeURIComponent(g.name || '')}${forceRefresh ? '&refresh=1' : ''}`;
     for (let tries = 0; tries < 20; tries++) {
         // Abort if the user has selected a different game.
         if (!currentGame || currentGame.key !== g.key || currentGame.source !== g.source) return;
@@ -561,12 +565,53 @@ async function loadMeta(g) {
             return;
         }
         if (data.status === 'ready') {
-            renderMeta(data.data || {});
+            const d = data.data || {};
+            g.hltbMain = d.main ?? null;
+            g.opencritic = d.opencritic ?? null;
+            renderMeta(d);
+            if (state.sort === 'hltb' || state.sort === 'opencritic') {
+                sortGames();
+                render();
+                const idx = games.indexOf(g);
+                if (idx !== -1) {
+                    const card = grid.querySelectorAll('.card')[idx];
+                    if (card) card.classList.add('active');
+                }
+            }
             return;
         }
         await new Promise(r => setTimeout(r, 1500));
     }
-    renderMeta({});
+    // A forced refresh should not erase already-displayed values on timeout.
+    if (!forceRefresh) renderMeta({});
+}
+
+async function refreshMetadata() {
+    if (!currentGame) return;
+    const game = currentGame;
+    const btn = document.getElementById('refresh-meta-btn');
+    if (!btn) return;
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Refreshing…';
+    try {
+        const res = await apiFetch('/api/meta/refresh', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                source: game.source,
+                key: game.key,
+                name: game.name || ''
+            })
+        });
+        if (!res.ok) throw new Error('refresh failed');
+        await loadMeta(game, true);
+    } catch (_) {
+        alert('Failed to refresh metadata');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = original;
+    }
 }
 
 function esc(s) {

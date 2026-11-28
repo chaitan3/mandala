@@ -30,7 +30,23 @@ def api_meta():
         request.args.get("name"),
         source=request.args.get("source") or None,
         key=request.args.get("key") or None,
+        force_pending=request.args.get("refresh") == "1",
     ))
+
+
+@bp.route("/api/meta/refresh", methods=["POST"])
+def api_meta_refresh():
+    """Force a fresh HLTB + OpenCritic lookup for one game."""
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "Name is required"}), 400
+    if not metadata.refresh_async(
+            data.get("source") or None,
+            data.get("key") or None,
+            name):
+        return jsonify({"error": "Could not start metadata refresh"}), 500
+    return jsonify({"status": "pending"})
 
 
 # --- Games ------------------------------------------------------------------
