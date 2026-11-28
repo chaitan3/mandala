@@ -149,12 +149,16 @@ aside li button.active { background: var(--accent); color: #fff; }
     html, body { overflow-x: hidden; }
     header {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
-        grid-template-areas: "menu title toggle" "search search add" "sort sort sort";
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
+        grid-template-areas:
+            "menu title sort sort"
+            "search search toggle add";
         gap: 10px; align-items: center; padding: 10px 12px;
     }
     #sortControls { grid-area: sort; width: 100%; }
-    #sortBy { flex: 1; }
+    #sortBy { flex: 1; min-width: 0; }
+    .toggle button { padding: 8px 12px; font-size: 12px; }
+    #add-btn { padding: 8px 12px; font-size: 12px; }
     header h1 {
         grid-area: title; font-size: 17px; margin: 0;
         min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -184,13 +188,17 @@ aside li button.active { background: var(--accent); color: #fff; }
     }
     #overlay.show { opacity: 1; pointer-events: auto; }
 }
-/* On narrow phones there isn't room for the sort controls, so hide them.
-   On wider screens (tablets/landscape) they're shown in their own row. */
+/* Slightly tighter header controls on narrow phones. */
 @media (max-width: 640px) {
-    header {
-        grid-template-areas: "menu title toggle" "search search add";
-    }
-    #sortControls { display: none; }
+    header { gap: 8px; padding: 8px 10px; }
+    header h1 { font-size: 16px; }
+    #menu-btn { width: 36px; height: 36px; font-size: 18px; }
+    #sortControls { gap: 6px; }
+    #sortBy { padding: 8px 8px; font-size: 12px; }
+    #sortDir { width: 34px; height: 34px; font-size: 15px; }
+    #search { padding: 8px 10px; font-size: 13px; }
+    .toggle button { padding: 7px 9px; font-size: 12px; }
+    #add-btn { padding: 7px 10px; font-size: 12px; }
 }
 #edit-btn, #refresh-meta-btn {
     margin-top: 16px; width: 100%; padding: 10px; border-radius: 8px;
