@@ -71,6 +71,29 @@ _HLTB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
 _HLTB_HEADERS = {"User-Agent": _HLTB_UA, "Referer": _HLTB_BASE}
 
+# Explicit source/key -> service matches for ambiguous display names.
+# Steam 207610 is the 2012 Season One game. HLTB has the exact entry (10250);
+# OpenCritic's available entry is the Definitive Series (8244), used as the
+# closest available proxy. Keep this small and update as needed.
+_MATCH_OVERRIDES = {
+    ("steam", "207610"): {
+        "hltb": {
+            "query": "The Walking Dead A Telltale Games Series",
+            "id": 10250,
+        },
+        "opencritic": {
+            "query": "The Walking Dead The Telltale Definitive Series",
+            "id": 8244,
+        },
+    },
+}
+
+
+def _match_for(source, key):
+    if not source or not key:
+        return None
+    return _MATCH_OVERRIDES.get((str(source), str(key)))
+
 
 def _search_name(name):
     """Normalize a title before sending it to HLTB/OpenCritic.
@@ -116,9 +139,11 @@ def _hltb_find_search_url():
     return _hltb_search_url
 
 
-def _hltb_lookup(name):
+def _hltb_lookup(name, match=None):
     """Return {main, mainPlus, url} from HowLongToBeat, or None."""
-    search_name = _search_name(name)
+    hltb_match = (match or {}).get("hltb") or {}
+    query = hltb_match.get("query") or name
+    search_name = _search_name(query)
     if not search_name:
         return None
     search_url = _hltb_find_search_url()
@@ -174,7 +199,15 @@ def _hltb_lookup(name):
     results = data.get("data") or []
     if not results:
         return None
-    best = results[0]
+    target_id = hltb_match.get("id")
+    if target_id is not None:
+        best = next((r for r in results
+                     if str(r.get("game_id")) == str(target_id)), None)
+        if best is None:
+            logger.warning("HLTB game id %s not found for %r", target_id, query)
+            return None
+    else:
+        best = results[0]
     main = best.get("comp_main")
     main_plus = best.get("comp_plus")
     gid = best.get("game_id")
@@ -192,28 +225,30 @@ def _slugify(name):
     return re.sub(r"-+", "-", s).strip("-")
 
 
-def _opencritic_lookup(name):
+def _opencritic_lookup(name, match=None):
     """Return {score, url} from OpenCritic, or None."""
-    search_name = _search_name(name)
+    oc_match = (match or {}).get("opencritic") or {}
+    query = oc_match.get("query") or name
+    search_name = _search_name(query)
     if not search_name:
         return None
     try:
         import requests
-        r = requests.get(
-            _OPCRITIC_BASE + "/api/game/search?criteria=" + urllib.parse.quote(search_name),
-            headers={"Authorization": _OPCRITIC_AUTH, "Accept": "application/json"},
-            timeout=15,
-        )
-        results = r.json()
-    except Exception:  # noqa: BLE001
-        return None
-    if not isinstance(results, list) or not results:
-        return None
-    best = min(results, key=lambda x: x.get("dist", 1))
-    gid = best.get("id")
-    if not gid:
-        return None
-    try:
+        gid = oc_match.get("id")
+        best = None
+        if gid is None:
+            r = requests.get(
+                _OPCRITIC_BASE + "/api/game/search?criteria=" + urllib.parse.quote(search_name),
+                headers={"Authorization": _OPCRITIC_AUTH, "Accept": "application/json"},
+                timeout=15,
+            )
+            results = r.json()
+            if not isinstance(results, list) or not results:
+                return None
+            best = min(results, key=lambda x: x.get("dist", 1))
+            gid = best.get("id")
+            if not gid:
+                return None
         d = requests.get(
             f"{_OPCRITIC_BASE}/api/game/{gid}",
             headers={"Authorization": _OPCRITIC_AUTH, "Accept": "application/json"},
@@ -224,7 +259,7 @@ def _opencritic_lookup(name):
     score = d.get("topCriticScore")
     if score is None:
         return None
-    slug = _slugify(d.get("name") or best.get("name") or name)
+    slug = _slugify(d.get("name") or (best.get("name") if best else None) or search_name)
     return {"score": round(score), "url": f"https://opencritic.com/game/{gid}/{slug}"}
 
 
@@ -320,7 +355,7 @@ def _service_need(row, service, mode):
     return True               # sync: missing + previously unsuccessful
 
 
-def _start_fetch(name_key, name, services):
+def _start_fetch(name_key, name, services, match=None):
     services = set(services)
     if not services:
         return
@@ -329,7 +364,7 @@ def _start_fetch(name_key, name, services):
         if not new:
             return
         _meta_inflight.update((name_key, s) for s in new)
-    threading.Thread(target=_fetch_worker, args=(name_key, name, new),
+    threading.Thread(target=_fetch_worker, args=(name_key, name, new, match),
                      daemon=True).start()
 
 
@@ -338,9 +373,9 @@ def _any_inflight(name_key):
         return any(key == name_key for key, _service in _meta_inflight)
 
 
-def _fetch_worker(name_key, name, services):
+def _fetch_worker(name_key, name, services, match=None):
     try:
-        _fetch_game_meta(name_key, name, services)
+        _fetch_game_meta(name_key, name, services, match)
     except Exception:  # noqa: BLE001
         logger.exception("Metadata fetch failed for %s", name)
     finally:
@@ -354,9 +389,9 @@ def _is_refreshing(name_key):
         return name_key in _force_refresh
 
 
-def _refresh_worker(name_key, name):
+def _refresh_worker(name_key, name, match=None):
     try:
-        _fetch_game_meta(name_key, name, {"hltb", "opencritic"})
+        _fetch_game_meta(name_key, name, {"hltb", "opencritic"}, match)
     except Exception:  # noqa: BLE001
         logger.exception("Metadata refresh failed for %s", name)
     finally:
@@ -364,18 +399,18 @@ def _refresh_worker(name_key, name):
             _force_refresh.discard(name_key)
 
 
-def _fetch_game_meta(name_key, name, services):
+def _fetch_game_meta(name_key, name, services, match=None):
     """Fetch the requested services and persist their results/status."""
     results = {}
     if "hltb" in services:
         try:
-            results["hltb"] = _hltb_lookup(name)
+            results["hltb"] = _hltb_lookup(name, match)
         except Exception:  # noqa: BLE001
             logger.exception("HowLongToBeat lookup failed for %s", name)
             results["hltb"] = None
     if "opencritic" in services:
         try:
-            results["opencritic"] = _opencritic_lookup(name)
+            results["opencritic"] = _opencritic_lookup(name, match)
         except Exception:  # noqa: BLE001
             logger.exception("OpenCritic lookup failed for %s", name)
             results["opencritic"] = None
@@ -443,6 +478,7 @@ def lookup(name, source=None, key=None, force_pending=False):
     if not name:
         return {"status": "ready", "data": {}}
     name_key = util.norm_name(name)
+    match = _match_for(source, key)
     if force_pending and _is_refreshing(name_key):
         return {"status": "pending"}
     conn = _connect()
@@ -459,7 +495,7 @@ def lookup(name, source=None, key=None, force_pending=False):
     if _needs_lazy(row, "opencritic"):
         services.add("opencritic")
     if services:
-        _start_fetch(name_key, name, services)
+        _start_fetch(name_key, name, services, match)
 
     data = _row_to_data(row)
     if _has_data(data):
@@ -475,6 +511,7 @@ def ensure_async(source, key, name):
     if not name:
         return
     name_key = util.norm_name(name)
+    match = _match_for(source, key)
     try:
         conn = _connect()
         try:
@@ -493,7 +530,7 @@ def ensure_async(source, key, name):
     if _needs_lazy(row, "opencritic"):
         services.add("opencritic")
     if services:
-        _start_fetch(name_key, name, services)
+        _start_fetch(name_key, name, services, match)
 
 
 def refresh_async(source, key, name):
@@ -502,6 +539,7 @@ def refresh_async(source, key, name):
     if not name:
         return False
     name_key = util.norm_name(name)
+    match = _match_for(source, key)
     try:
         conn = _connect()
         try:
@@ -516,7 +554,7 @@ def refresh_async(source, key, name):
         if name_key in _force_refresh:
             return True
         _force_refresh.add(name_key)
-    threading.Thread(target=_refresh_worker, args=(name_key, name),
+    threading.Thread(target=_refresh_worker, args=(name_key, name, match),
                      daemon=True).start()
     return True
 
@@ -668,8 +706,13 @@ def main(argv=None):
     for index, (name_key, entry, services) in enumerate(planned, 1):
         print(f"[{index}/{len(planned)}] {entry['name']}: "
               f"{', '.join(sorted(services))}")
+        match = None
+        for game in entry["games"]:
+            match = _match_for(game.get("source"), game.get("key"))
+            if match:
+                break
         try:
-            results = _fetch_game_meta(name_key, entry["name"], services)
+            results = _fetch_game_meta(name_key, entry["name"], services, match)
         except Exception:  # noqa: BLE001
             logger.exception("Failed to store metadata for %s", entry["name"])
             continue
