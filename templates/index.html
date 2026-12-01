@@ -239,6 +239,8 @@ aside li button.active { background: var(--accent); color: #fff; }
     display: flex; align-items: center; gap: 8px; margin: 4px 0;
     color: var(--text); font-size: 14px; cursor: pointer;
 }
+.category-checks label.fixed { color: var(--muted); }
+.category-checks input:disabled { opacity: .7; }
 .category-checks input[type="checkbox"] {
     width: auto; margin: 0; accent-color: var(--accent);
 }
@@ -662,12 +664,37 @@ async function loadEditCategories(selected) {
     editCategoriesLoaded = false;
     const selectedSet = new Set(selected);
     try {
-        const res = await apiFetch('/api/lutris/categories');
-        if (!res.ok) throw new Error('failed to load categories');
-        const names = (await res.json()).categories || [];
-        editCategories.innerHTML = names.length
-            ? names.map(n => `<label><input type="checkbox" value="${esc(n)}"${selectedSet.has(n) ? ' checked' : ''}> <span>${esc(n)}</span></label>`).join('')
-            : '<span class="category-empty">No Lutris categories</span>';
+        let names = [];
+        let fixed = null;
+        if (currentGame.source === 'emulator') {
+            fixed = currentGame.console || null;
+            const res = await apiFetch('/api/categories');
+            if (!res.ok) throw new Error('failed to load categories');
+            const data = await res.json();
+            const all = data.categories || [];
+            const consoleNames = new Set(
+                all.filter(c => c.is_emulator_console).map(c => c.name)
+            );
+            names = all.filter(c => !c.is_emulator_console).map(c => c.name);
+            if (fixed) names = names.filter(n => n !== fixed);
+            for (const name of selectedSet) {
+                if (name !== fixed && !consoleNames.has(name)
+                        && !names.includes(name)) names.push(name);
+            }
+            names = [...new Set(names)].sort((a, b) => a.localeCompare(b));
+        } else {
+            const res = await apiFetch('/api/lutris/categories');
+            if (!res.ok) throw new Error('failed to load categories');
+            names = (await res.json()).categories || [];
+        }
+        const parts = [];
+        if (fixed) {
+            parts.push(`<label class="fixed"><input type="checkbox" checked disabled> <span>${esc(fixed)}</span></label>`);
+        }
+        parts.push(...names.map(n => `<label><input type="checkbox" value="${esc(n)}"${selectedSet.has(n) ? ' checked' : ''}> <span>${esc(n)}</span></label>`));
+        editCategories.innerHTML = parts.length
+            ? parts.join('')
+            : '<span class="category-empty">No categories</span>';
         editCategoriesLoaded = true;
     } catch (_) {
         editCategories.innerHTML = '<span class="category-empty">Could not load categories</span>';
@@ -677,7 +704,8 @@ async function loadEditCategories(selected) {
 async function openEditModal() {
     if (!currentGame) return;
     const isLutris = currentGame.source === 'lutris';
-    const readOnly = !isLutris;
+    const isEmulator = currentGame.source === 'emulator';
+    const readOnly = currentGame.source === 'steam';
     const suffix = currentGame.source === 'steam' ? ' (Steam)'
         : (currentGame.source === 'emulator' ? ' (Emulator)' : '');
     document.getElementById('editTitle').textContent = 'Edit ' + currentGame.name + suffix;
@@ -690,9 +718,9 @@ async function openEditModal() {
     editMins.value = totalMin % 60;
     editMins.disabled = readOnly;
     editCompleted.value = toDateInput(currentGame.completedAtRaw);
-    editCategoryWrap.hidden = !isLutris;
+    editCategoryWrap.hidden = !(isLutris || isEmulator);
     editCategoriesLoaded = false;
-    if (isLutris) {
+    if (isLutris || isEmulator) {
         await loadEditCategories(currentGame.categories || []);
     }
     editModal.classList.add('show');
@@ -703,8 +731,9 @@ function closeEditModal() {
 }
 
 function applyCompletionToLastplayed() {
-    // Lutris only: keep last played from being earlier than completion.
-    if (!currentGame || currentGame.source !== 'lutris' || !editCompleted.value) return;
+    // Lutris/emulator: keep last played from being earlier than completion.
+    if (!currentGame || !['lutris', 'emulator'].includes(currentGame.source)
+            || !editCompleted.value) return;
     const completedTs = Math.floor(
         new Date(editCompleted.value + 'T00:00:00').getTime() / 1000
     );
@@ -727,23 +756,26 @@ document.getElementById('editSave').addEventListener('click', async () => {
         ? Math.floor(new Date(editCompleted.value + 'T00:00:00').getTime() / 1000)
         : null;
     let url, body;
-    if (currentGame.source === 'steam' || currentGame.source === 'emulator') {
-        const base = currentGame.source === 'steam' ? '/api/steam/' : '/api/emulator/';
-        url = base + encodeURIComponent(currentGame.key);
+    if (currentGame.source === 'steam') {
+        url = '/api/steam/' + encodeURIComponent(currentGame.key);
         body = JSON.stringify({ completed_at });
     } else {
-        const lastplayed = editLastplayed.value ? Math.floor(new Date(editLastplayed.value).getTime() / 1000) : 0;
+        const lastplayed = editLastplayed.value
+            ? Math.floor(new Date(editLastplayed.value).getTime() / 1000)
+            : 0;
         const hours = parseInt(editHours.value, 10) || 0;
         const mins = parseInt(editMins.value, 10) || 0;
-        // Lutris stores playtime as decimal hours.
+        // Playtime is decimal hours for every editable source.
         const playtime = (hours * 60 + mins) / 60;
         const payload = { lastplayed, playtime, completed_at };
         if (editCategoriesLoaded) {
             payload.categories = Array.from(
                 editCategories.querySelectorAll('input[type="checkbox"]:checked')
-            ).map(cb => cb.value);
+            ).filter(cb => !cb.disabled).map(cb => cb.value);
         }
-        url = '/api/games/' + encodeURIComponent(currentGame.key);
+        url = currentGame.source === 'emulator'
+            ? '/api/emulator/' + encodeURIComponent(currentGame.key)
+            : '/api/games/' + encodeURIComponent(currentGame.key);
         body = JSON.stringify(payload);
     }
     const res = await apiFetch(url, {

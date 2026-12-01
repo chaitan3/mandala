@@ -179,21 +179,61 @@ def api_update_steam(appid):
 
 @bp.route("/api/emulator/<key>", methods=["POST"])
 def api_update_emulator(key):
-    """Update emulator-only override fields (currently completed_at)."""
+    """Update emulator override fields."""
     data = request.get_json(silent=True) or {}
+    has_completed = "completed_at" in data
     completed_at = data.get("completed_at")
-    if completed_at is not None:
+    has_playtime = "playtime" in data
+    playtime = data.get("playtime")
+    has_lastplayed = "lastplayed" in data
+    lastplayed = data.get("lastplayed")
+    has_categories = "categories" in data
+    categories = data.get("categories")
+
+    if has_completed and completed_at is not None:
         try:
             completed_at = int(completed_at)
         except (TypeError, ValueError):
             return jsonify({"error": "Invalid completed_at value"}), 400
+    if has_playtime and playtime is not None:
+        try:
+            playtime = float(playtime)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid playtime value"}), 400
+        if playtime < 0:
+            return jsonify({"error": "playtime cannot be negative"}), 400
+    if has_lastplayed and lastplayed is not None:
+        try:
+            lastplayed = int(lastplayed)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid lastplayed value"}), 400
+        if lastplayed < 0:
+            return jsonify({"error": "lastplayed cannot be negative"}), 400
+    if has_categories:
+        if not isinstance(categories, list):
+            return jsonify({"error": "categories must be a list"}), 400
+        if any(not isinstance(c, str) for c in categories):
+            return jsonify({"error": "category names must be strings"}), 400
+        categories = list(dict.fromkeys(
+            c.strip() for c in categories if c.strip()
+        ))
+
+    if not any((has_completed, has_playtime, has_lastplayed, has_categories)):
+        return jsonify({"error": "No fields to update"}), 400
 
     try:
-        emulator_source.set_completed(key, completed_at)
+        if has_completed:
+            emulator_source.set_completed(key, completed_at)
+        if has_playtime:
+            emulator_source.set_playtime(key, playtime)
+        if has_lastplayed:
+            emulator_source.set_lastplayed(key, lastplayed)
+        if has_categories:
+            emulator_source.set_categories(key, categories)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Failed to update emulator game %s", key)
         return jsonify({"error": str(exc)}), 500
-    library.set_completed("emulator", key, completed_at)
+    library.invalidate()
     return jsonify({"ok": True})
 
 
@@ -293,7 +333,13 @@ def api_categories():
         for c in g["categories"]:
             counts[c] = counts.get(c, 0) + 1
 
-    cats = [{"name": n, "count": c}
+    console_names = set()
+    if settings.EMULATOR_ENABLED:
+        for console in emulator_source.list_consoles(settings.EMULATOR_ROOT):
+            console_names.add(emulator_source.console_display_name(console))
+
+    cats = [{"name": n, "count": c,
+             "is_emulator_console": n in console_names}
             for n, c in sorted(counts.items(), key=lambda x: x[0].lower())]
     return jsonify({"categories": cats, "total": len(games)})
 

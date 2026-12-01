@@ -19,7 +19,8 @@ as ``BCE0002222 - Demon Souls``; the prefix is stripped from the display name.
 
 Artwork has no official source, so SteamGridDB is used (by game name) and cached
 locally. A sidecar SQLite file (``emulators.db``, next to ``steam.db``) stores
-per-game overrides (``completed_at``) and cached sizes.
+per-game overrides (``completed_at``, playtime, last played, extra categories)
+and cached sizes.
 
 The CLI lists the consoles found and the games in each console::
 
@@ -32,6 +33,7 @@ import re
 import sys
 import hashlib
 import argparse
+import json
 import logging
 import threading
 import sqlite3
@@ -370,12 +372,16 @@ def iter_console_entries(console_dir):
 def list_games(root=None, readonly=False):
     """Return normalized game records from every console folder.
 
+    The console is the base category; extra categories come from the sidecar.
     With ``readonly=True`` the sidecar database is only read (never created or
     written), which is what the CLI's dry-run mode uses.
     """
     root = root or settings.EMULATOR_ROOT
     completed = get_completed_map(readonly=readonly)
     sizes = get_size_map(readonly=readonly)
+    playtimes = get_playtime_map(readonly=readonly)
+    lastplayed = get_lastplayed_map(readonly=readonly)
+    extra_categories = get_categories_map(readonly=readonly)
     out = []
     for console in list_consoles(root):
         console_dir = os.path.join(root, console)
@@ -383,6 +389,10 @@ def list_games(root=None, readonly=False):
         for entry, path, is_dir in iter_console_entries(console_dir):
             rel_path = f"{console}/{entry}"
             key = _game_key(rel_path)
+            categories = []
+            for category in [display] + extra_categories.get(key, []):
+                if category and category not in categories:
+                    categories.append(category)
             out.append({
                 "source": "emulator",
                 "key": key,
@@ -391,13 +401,13 @@ def list_games(root=None, readonly=False):
                 "console": display,
                 "console_dir": console,
                 "platform": display,
-                "categories": [display],
+                "categories": categories,
                 "path": path,
                 "rel_path": rel_path,
                 "is_dir": is_dir,
                 "size_bytes": sizes.get(key),
-                "lastplayed": None,
-                "playtime": None,
+                "lastplayed": lastplayed.get(key),
+                "playtime": playtimes.get(key),
                 "completed_at": completed.get(key),
                 "installed": True,
             })
@@ -567,9 +577,23 @@ def ensure_table(conn):
         "CREATE TABLE IF NOT EXISTS emulator_extra ("
         "  key TEXT PRIMARY KEY,"
         "  completed_at INTEGER,"
-        "  size_bytes INTEGER"
+        "  size_bytes INTEGER,"
+        "  playtime_hours REAL,"
+        "  lastplayed_at INTEGER,"
+        "  extra_categories TEXT"
         ")"
     )
+    columns = {
+        "playtime_hours": "REAL",
+        "lastplayed_at": "INTEGER",
+        "extra_categories": "TEXT",
+    }
+    existing = {r["name"] for r in conn.execute("PRAGMA table_info(emulator_extra)")}
+    for name, column_type in columns.items():
+        if name not in existing:
+            conn.execute(
+                f"ALTER TABLE emulator_extra ADD COLUMN {name} {column_type}"
+            )
 
 
 def get_completed_map(readonly=False):
@@ -608,6 +632,75 @@ def get_size_map(readonly=False):
         conn.close()
 
 
+def get_playtime_map(readonly=False):
+    """Return {key: playtime_hours} for all emulator override rows."""
+    conn = _connect_db(readonly=readonly)
+    if conn is None:
+        return {}
+    try:
+        if not readonly:
+            ensure_table(conn)
+            conn.commit()
+        rows = conn.execute(
+            "SELECT key, playtime_hours FROM emulator_extra"
+        ).fetchall()
+        return {r["key"]: r["playtime_hours"] for r in rows}
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
+def get_lastplayed_map(readonly=False):
+    """Return {key: lastplayed_at} for all emulator override rows."""
+    conn = _connect_db(readonly=readonly)
+    if conn is None:
+        return {}
+    try:
+        if not readonly:
+            ensure_table(conn)
+            conn.commit()
+        rows = conn.execute(
+            "SELECT key, lastplayed_at FROM emulator_extra"
+        ).fetchall()
+        return {r["key"]: r["lastplayed_at"] for r in rows}
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
+def get_categories_map(readonly=False):
+    """Return {key: [extra_category, ...]} for all emulator override rows."""
+    conn = _connect_db(readonly=readonly)
+    if conn is None:
+        return {}
+    try:
+        if not readonly:
+            ensure_table(conn)
+            conn.commit()
+        rows = conn.execute(
+            "SELECT key, extra_categories FROM emulator_extra"
+        ).fetchall()
+        result = {}
+        for row in rows:
+            try:
+                categories = json.loads(row["extra_categories"] or "[]")
+            except (TypeError, ValueError):
+                categories = []
+            if not isinstance(categories, list):
+                categories = []
+            result[row["key"]] = [
+                c.strip() for c in categories
+                if isinstance(c, str) and c.strip()
+            ]
+        return result
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
 def set_completed(key, ts):
     """Upsert completed_at (may be None) for an emulator game key."""
     conn = _connect_db()
@@ -636,6 +729,64 @@ def set_size(key, size):
             "INSERT INTO emulator_extra (key, size_bytes) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET size_bytes = excluded.size_bytes",
             (key, int(size) if size is not None else None),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_playtime(key, hours):
+    """Upsert playtime in decimal hours for an emulator game key."""
+    conn = _connect_db()
+    if conn is None:
+        raise RuntimeError("Cannot open emulator database")
+    try:
+        ensure_table(conn)
+        conn.execute(
+            "INSERT INTO emulator_extra (key, playtime_hours) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET playtime_hours = excluded.playtime_hours",
+            (key, float(hours) if hours is not None else None),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_lastplayed(key, ts):
+    """Upsert last-played timestamp for an emulator game key."""
+    conn = _connect_db()
+    if conn is None:
+        raise RuntimeError("Cannot open emulator database")
+    try:
+        ensure_table(conn)
+        conn.execute(
+            "INSERT INTO emulator_extra (key, lastplayed_at) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET lastplayed_at = excluded.lastplayed_at",
+            (key, int(ts) if ts is not None else None),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_categories(key, categories):
+    """Upsert extra category names (JSON array) for an emulator game key."""
+    values = []
+    for category in categories or []:
+        if not isinstance(category, str):
+            continue
+        category = category.strip()
+        if category and category not in values:
+            values.append(category)
+    conn = _connect_db()
+    if conn is None:
+        raise RuntimeError("Cannot open emulator database")
+    try:
+        ensure_table(conn)
+        conn.execute(
+            "INSERT INTO emulator_extra (key, extra_categories) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET extra_categories = excluded.extra_categories",
+            (key, json.dumps(values)),
         )
         conn.commit()
     finally:

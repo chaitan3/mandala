@@ -19,10 +19,11 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
   HowLongToBeat + OpenCritic data (persisted in `metadata.db`), with links to
   the source pages and a per-game metadata refresh button.
 - **Editing**: completion (and, for Lutris games, last-played/play-time and
-  category membership using existing Lutris categories). On Lutris games,
-  setting a completion date also moves last played forward when it is missing
-  or earlier than the completion date. Steam and emulator sources are read-only
-  apart from completion.
+  category membership using existing Lutris categories). Lutris and emulator
+  games also get last-played/play-time editing; emulator categories add extra
+  existing categories on top of the console. Setting a completion date moves
+  last played forward when it is missing or earlier. Steam is read-only apart
+  from completion.
 - **Add game** for Lutris (name + executable), with background cover fetching.
 - **Artwork**: emulator covers come from SteamGridDB; Lutris covers come from
   SteamGridDB, preferring the official Steam CDN when the game maps to a Steam
@@ -152,7 +153,7 @@ The app keeps its own files in a single folder, `<XDG_DATA_HOME>/mandala/`
 | `config.toml` | Your settings + the SteamGridDB key |
 | `lutris.db` | Lutris completion + size overrides (keyed by slug) |
 | `steam.db` | Steam completion overrides |
-| `emulators.db` | Emulator completion overrides + cached sizes |
+| `emulators.db` | Emulator completion, playtime, last-played and category overrides + cached sizes |
 | `metadata.db` | HLTB/OpenCritic metadata + release dates, shared across sources |
 | `steamcache/` | Downloaded Steam art |
 | `emulatorcache/` | Downloaded emulator art |
