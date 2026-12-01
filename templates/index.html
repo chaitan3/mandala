@@ -268,7 +268,7 @@ aside li button.active { background: var(--accent); color: #fff; }
 <header>
     <button id="menu-btn" aria-label="Open categories">☰</button>
     <h1>Mandala</h1>
-    <input id="search" type="text" placeholder="Search games...">
+    <input id="search" type="text" placeholder="Search games..." autocomplete="off">
     <button id="add-btn">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         <span>Add</span>
@@ -278,7 +278,7 @@ aside li button.active { background: var(--accent); color: #fff; }
         <button data-view="banner">Banner</button>
     </div>
     <div id="sortControls">
-        <select id="sortBy" aria-label="Sort by">
+        <select id="sortBy" aria-label="Sort by" autocomplete="off">
             <option value="lastplayed">Last played</option>
             <option value="playtime">Playtime</option>
             <option value="hltb">HLTB Main</option>
@@ -364,6 +364,7 @@ const sidebar = document.getElementById('sidebar');
 const overlay = document.getElementById('overlay');
 let state = { view: 'cover', category: 'all', q: '', sort: 'lastplayed', sortDir: 'desc' };
 let games = [];
+let gamesRequestId = 0;
 let currentGame = null;
 const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
 
@@ -442,7 +443,12 @@ async function loadCategories() {
     }));
 }
 
-function sortValue(g) {
+function currentSort() {
+    const select = document.getElementById('sortBy');
+    return (select && select.value) || state.sort;
+}
+
+function sortValue(g, sortKey) {
     const key = {
         lastplayed: 'lastplayedRaw',
         playtime: 'playtimeRaw',
@@ -451,30 +457,34 @@ function sortValue(g) {
         size: 'sizeBytes',
         completed: 'completedAtRaw',
         release: 'releaseTimestamp'
-    }[state.sort];
+    }[sortKey];
     const v = g[key];
     return v == null ? 0 : Number(v) || 0;
 }
 
 function sortGames() {
+    const sortKey = currentSort();
     const dir = state.sortDir === 'asc' ? 1 : -1;
-    if (state.sort === 'name') {
+    if (sortKey === 'name') {
         games.sort((a, b) => {
             const na = (a.name || '').toLowerCase();
             const nb = (b.name || '').toLowerCase();
             return (na < nb ? -1 : na > nb ? 1 : 0) * dir;
         });
     } else {
-        games.sort((a, b) => (sortValue(a) - sortValue(b)) * dir);
+        games.sort((a, b) => (sortValue(a, sortKey) - sortValue(b, sortKey)) * dir);
     }
 }
 
 async function loadGames() {
+    const requestId = ++gamesRequestId;
     const params = new URLSearchParams();
     if (state.q) params.set('q', state.q);
     if (state.category && state.category !== 'all') params.set('category', state.category);
     const res = await apiFetch('/api/games?' + params.toString());
-    games = await res.json();
+    const data = await res.json();
+    if (requestId !== gamesRequestId) return;
+    games = data;
     sortGames();
     render();
 }
@@ -583,7 +593,7 @@ async function loadMeta(g, forceRefresh = false) {
             g.hltbMain = d.main ?? null;
             g.opencritic = d.opencritic ?? null;
             renderMeta(d);
-            if (state.sort === 'hltb' || state.sort === 'opencritic') {
+            if (currentSort() === 'hltb' || currentSort() === 'opencritic') {
                 sortGames();
                 render();
                 const idx = games.indexOf(g);
@@ -968,6 +978,24 @@ document.getElementById('viewToggle').addEventListener('click', e => {
 
 const sortBy = document.getElementById('sortBy');
 const sortDir = document.getElementById('sortDir');
+// Browser form restoration can restore the select without firing change.
+const searchInput = document.getElementById('search');
+state.sort = sortBy.value || state.sort;
+state.q = searchInput.value.trim();
+
+window.addEventListener('pageshow', () => {
+    const restoredSort = sortBy.value || state.sort;
+    const restoredQuery = searchInput.value.trim();
+    const queryChanged = restoredQuery !== state.q;
+    state.sort = restoredSort;
+    state.q = restoredQuery;
+    if (queryChanged) {
+        loadGames();
+    } else {
+        sortGames();
+        render();
+    }
+});
 sortBy.addEventListener('change', e => {
     state.sort = e.target.value;
     // Alphabetical defaults to ascending (A->Z); the toggle still flips it.
