@@ -200,14 +200,14 @@ aside li button.active { background: var(--accent); color: #fff; }
     .toggle button { padding: 7px 9px; font-size: 12px; }
     #add-btn { padding: 7px 10px; font-size: 12px; }
 }
-#edit-btn, #refresh-meta-btn {
+#edit-btn, #refresh-meta-btn, #refresh-art-btn {
     margin-top: 16px; width: 100%; padding: 10px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--panel2); color: var(--text);
     font-size: 14px; cursor: pointer;
 }
-#edit-btn:hover, #refresh-meta-btn:hover { border-color: var(--accent); }
-#refresh-meta-btn { margin-top: 8px; }
-#refresh-meta-btn:disabled { opacity: .6; cursor: default; }
+#edit-btn:hover, #refresh-meta-btn:hover, #refresh-art-btn:hover { border-color: var(--accent); }
+#refresh-meta-btn, #refresh-art-btn { margin-top: 8px; }
+#refresh-meta-btn:disabled, #refresh-art-btn:disabled { opacity: .6; cursor: default; }
 .modal {
     display: none; position: fixed; inset: 0; z-index: 100;
     background: rgba(0,0,0,.6); align-items: center; justify-content: center; padding: 16px;
@@ -365,6 +365,7 @@ const overlay = document.getElementById('overlay');
 let state = { view: 'cover', category: 'all', q: '', sort: 'lastplayed', sortDir: 'desc' };
 let games = [];
 let gamesRequestId = 0;
+let artVersion = 0;
 let currentGame = null;
 const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
 
@@ -406,12 +407,16 @@ overlay.addEventListener('click', () => { closeSidebar(); closeDetail(); });
 
 function assetUrl(g, view) {
     const type = view === 'cover' ? 'cover' : 'banner';
-    if (g.source === 'steam') return `/assets/${type}/${g.key}?source=steam`;
-    if (g.source === 'emulator') {
+    let url;
+    if (g.source === 'steam') {
+        url = `/assets/${type}/${g.key}?source=steam`;
+    } else if (g.source === 'emulator') {
         const nm = encodeURIComponent(g.name || '');
-        return `/assets/${type}/${g.key}?source=emulator&name=${nm}`;
+        url = `/assets/${type}/${g.key}?source=emulator&name=${nm}`;
+    } else {
+        url = `/assets/${type}/${g.key}`;
     }
-    return `/assets/${type}/${g.key}`;
+    return `${url}${url.includes('?') ? '&' : '?'}v=${artVersion}`;
 }
 
 async function loadCategories() {
@@ -547,10 +552,12 @@ function selectGame(i, card) {
         <div class="row"><span class="k">HLTB Main + Sides</span><span id="hltb-plus">…</span></div>
         <div class="row"><span class="k">OpenCritic</span><span id="oc-score">…</span></div>
         <button id="edit-btn">✏️ Edit</button>
-        <button id="refresh-meta-btn">↻ Refresh metadata</button>`;
+        <button id="refresh-meta-btn">↻ Refresh metadata</button>
+        <button id="refresh-art-btn">🖼 Refresh artwork</button>`;
     document.getElementById('detail-close').addEventListener('click', closeDetail);
     document.getElementById('edit-btn').addEventListener('click', openEditModal);
     document.getElementById('refresh-meta-btn').addEventListener('click', refreshMetadata);
+    document.getElementById('refresh-art-btn').addEventListener('click', refreshArtwork);
     loadMeta(g);
     if (isMobile()) openDetail();
 }
@@ -635,6 +642,43 @@ async function refreshMetadata() {
         await refreshLibrary();
     } catch (_) {
         alert('Failed to refresh metadata');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = original;
+    }
+}
+
+async function refreshArtwork() {
+    if (!currentGame) return;
+    const game = currentGame;
+    const btn = document.getElementById('refresh-art-btn');
+    if (!btn) return;
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Refreshing artwork…';
+    try {
+        const res = await apiFetch('/api/art/refresh', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                source: game.source,
+                key: game.key,
+                name: game.name || ''
+            })
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) { /* ignore */ }
+        if (!res.ok) throw new Error(data.error || 'Failed to refresh artwork');
+        const failed = Object.entries(data.results || {})
+            .filter(([, ok]) => !ok)
+            .map(([kind]) => kind);
+        artVersion += 1;
+        await refreshLibrary();
+        if (failed.length) {
+            alert(`Refreshed available artwork. Could not refresh: ${failed.join(', ')}.`);
+        }
+    } catch (err) {
+        alert(err.message || 'Failed to refresh artwork');
     } finally {
         btn.disabled = false;
         btn.textContent = original;

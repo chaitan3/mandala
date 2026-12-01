@@ -176,16 +176,42 @@ def slugify(game):
     return slug
 
 
-def _fetch_cover_art(slug):
+def _fetch_cover_art(slug, name=None, force=False):
     """Download cover and banner art in a background thread (best-effort)."""
     auth = cover_art.get_api_key()
     if not auth:
         logger.warning("No SteamGridDB API key found, skipping cover art")
-        return
-    if settings.FETCH_COVER_ART:
-        cover_art.download_cover(slug, auth)
-    if settings.FETCH_BANNER_ART:
-        cover_art.download_banner(slug, auth)
+        return {"cover": False, "banner": False}
+    results = {"cover": False, "banner": False}
+    if force or settings.FETCH_COVER_ART:
+        results["cover"] = cover_art.download_cover(
+            slug, auth, search_name=name, force=force)
+    if force or settings.FETCH_BANNER_ART:
+        results["banner"] = cover_art.download_banner(
+            slug, auth, search_name=name, force=force)
+    return results
+
+
+def _db_game_name(slug):
+    """Return the current Lutris display name for a slug, if available."""
+    conn = connect_db()
+    if conn is None:
+        return None
+    try:
+        row = conn.execute("SELECT name FROM games WHERE slug = ?", (slug,)).fetchone()
+        return row["name"] if row else None
+    except sqlite3.Error:
+        logger.exception("Cannot read Lutris name for %s", slug)
+        return None
+    finally:
+        conn.close()
+
+
+def refresh_art(slug, name=None):
+    """Force-refresh a Lutris game's art using its current display name."""
+    # pga.db is authoritative; the client's cached name may be stale after a
+    # rename made in Lutris.
+    return _fetch_cover_art(slug, name=_db_game_name(slug) or name, force=True)
 
 
 def add_game(conn, cur, game_name=None, exe=None, category=settings.DEFAULT_CATEGORY,
@@ -282,7 +308,7 @@ def add_game(conn, cur, game_name=None, exe=None, category=settings.DEFAULT_CATE
     logger.info("Added game to database: %s (%s) with ID %d", game, slug, game_id)
 
     if fetch_cover:
-        threading.Thread(target=_fetch_cover_art, args=(slug,), daemon=True).start()
+        threading.Thread(target=_fetch_cover_art, args=(slug, game), daemon=True).start()
 
     if category:
         category_id = get_or_create_category(conn, cur, category)

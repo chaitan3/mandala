@@ -4,6 +4,7 @@ import sys
 import argparse
 import logging
 import sqlite3
+import tempfile
 import urllib.parse
 
 import requests
@@ -234,30 +235,65 @@ def _download_first_grid(grids, asset_type, filepath):
     return True
 
 
-def download_steam_asset(appid, asset_type, filepath, verbose=True):
+def _download_to_target(target, download):
+    """Download via ``download(temp_path)`` and atomically replace ``target``.
+
+    A failed refresh leaves the previous image in place instead of truncating it
+    or leaving a partial JPEG behind.
+    """
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, temp = tempfile.mkstemp(
+        prefix=os.path.basename(target) + ".", suffix=".tmp",
+        dir=parent or ".")
+    os.close(fd)
+    try:
+        if not download(temp):
+            return False
+        try:
+            mode = os.stat(target).st_mode & 0o777
+        except OSError:
+            mode = 0o644
+        try:
+            os.chmod(temp, mode)
+        except OSError:
+            pass
+        os.replace(temp, target)
+        return True
+    finally:
+        if os.path.exists(temp):
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+
+
+def download_steam_asset(appid, asset_type, filepath, verbose=True, force=False):
     """Download official Steam CDN art for a Steam appid to ``filepath``.
 
     We already know the appid, so we query the Steam store ``appdetails`` API to
     resolve the CDN base (via :func:`_download_steam_official`) and download the
     image directly from the Steam CDN -- no SteamGridDB needed.
     """
-    if os.path.isfile(filepath):
+    if os.path.isfile(filepath) and not force:
         logger.debug("%s already exists for appid %s, skipping", asset_type, appid)
         return False
-    parent = os.path.dirname(filepath)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    return _download_steam_official(appid, asset_type, filepath)
+    return _download_to_target(
+        filepath,
+        lambda temp: _download_steam_official(appid, asset_type, temp),
+    )
 
 
-def download_sgdb_asset(name, asset_type, filepath, auth=None, search_name=None):
+def download_sgdb_asset(name, asset_type, filepath, auth=None, search_name=None,
+                        force=False):
     """Download SteamGridDB art for a name directly to ``filepath``.
 
-    Unlike :func:`download_asset` this searches by display name and stores to an
-    explicit path (no Lutris slug needed). Used for emulator games, which have no
-    official art source.
+    Unlike :func:`download_asset` this stores to an explicit path (no Lutris
+    slug needed). Used for emulator games, which have no official art source.
+    ``search_name`` overrides the query while keeping the cache path stable.
     """
-    if os.path.isfile(filepath):
+    if os.path.isfile(filepath) and not force:
         logger.debug("%s already exists for %s, skipping", asset_type, name)
         return False
     if auth is None:
@@ -265,14 +301,15 @@ def download_sgdb_asset(name, asset_type, filepath, auth=None, search_name=None)
     if not auth:
         logger.warning("No SteamGridDB API key found, skipping %s", asset_type)
         return False
-    parent = os.path.dirname(filepath)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
 
-    query = urllib.parse.quote(search_name or name)
+    query_name = (search_name or name or "").strip()
+    if not query_name:
+        logger.warning("No name available for %s", asset_type)
+        return False
+    query = urllib.parse.quote(query_name)
     game_info = search_game(query, auth)
     if not game_info:
-        logger.warning("Could not find %s for %s", asset_type, name)
+        logger.warning("Could not find %s for %s", asset_type, query_name)
         return False
 
     game_id = game_info["id"]
@@ -281,74 +318,93 @@ def download_sgdb_asset(name, asset_type, filepath, auth=None, search_name=None)
         'https://www.steamgriddb.com/api/v2/grids/game/' + str(game_id) + '?dimensions=' + dim,
         headers=auth,
     ).json()
-    if not _download_first_grid(grids, asset_type, filepath):
+    if not _download_to_target(
+            filepath,
+            lambda temp: _download_first_grid(grids, asset_type, temp)):
         return False
     logger.info('Game: "%s" (SGDB ID: %d) - using SGDB top %s -> %s',
-                game_info.get("name", name), game_id, asset_type, filepath)
+                game_info.get("name", query_name), game_id, asset_type, filepath)
     return True
 
 
-def download_asset(slug, auth, asset_type, dim, path, official_only=False, verbose=True):
+def download_asset(slug, auth, asset_type, dim, path, official_only=False,
+                   verbose=True, search_name=None, force=False):
     if not os.path.isdir(path):
         os.makedirs(path, exist_ok=True)
         logger.debug("Created directory: %s", path)
 
     filename = slug + '.jpg'
     filepath = os.path.join(path, filename)
-    if os.path.isfile(filepath):
+    if os.path.isfile(filepath) and not force:
         logger.debug("%s already exists for %s, skipping", asset_type, slug)
         return False
 
-    logger.info("Searching for %s: %s", asset_type, slug)
-    game_info = search_game(slug, auth)
+    # Lutris slugs are stable, but display names can be edited. Search by the
+    # current display name while still storing under the stable slug.
+    query_name = (search_name or slug).strip() or slug
+    logger.info("Searching for %s: %s", asset_type, query_name)
+    game_info = search_game(urllib.parse.quote(query_name), auth)
     if not game_info:
-        logger.warning("Could not find %s for %s", asset_type, slug)
+        logger.warning("Could not find %s for %s", asset_type, query_name)
         return False
 
     game_id = game_info["id"]
-    game_name = game_info.get("name", slug)
+    game_name = game_info.get("name", query_name)
+    used = {"steam_appid": None, "source": "SGDB"}
 
-    if official_only:
-        match = resolve_steam_appid(
-            game_name, source="lutris", name=game_name,
-            auth=auth, game_info=game_info,
-        )
-        steam_app_id = match.get("steam_appid") if match else None
-        if steam_app_id:
-            if _download_steam_official(steam_app_id, asset_type, filepath):
-                _log_download_result(game_name, game_id, steam_app_id, asset_type, "official", filepath)
-                return True
-            logger.warning(
-                'Steam CDN failed for "%s" (app %d), falling back to SGDB',
-                game_name, steam_app_id
+    def _download(temp):
+        if official_only:
+            match = resolve_steam_appid(
+                game_name, source="lutris", name=game_name,
+                auth=auth, game_info=game_info,
             )
-        else:
-            logger.info(
-                'Game: "%s" (SGDB ID: %d, no Steam ID) - no Steam official available, using SGDB top %s',
-                game_name, game_id, asset_type
-            )
+            steam_app_id = match.get("steam_appid") if match else None
+            if steam_app_id:
+                if _download_steam_official(steam_app_id, asset_type, temp):
+                    used["steam_appid"] = steam_app_id
+                    used["source"] = "official"
+                    return True
+                logger.warning(
+                    'Steam CDN failed for "%s" (app %d), falling back to SGDB',
+                    game_name, steam_app_id
+                )
+            else:
+                logger.info(
+                    'Game: "%s" (SGDB ID: %d, no Steam ID) - no Steam official available, using SGDB top %s',
+                    game_name, game_id, asset_type
+                )
 
-    logger.debug("Fetching %s grid data for game ID %d", asset_type, game_id)
-    grids = requests.get(
-        'https://www.steamgriddb.com/api/v2/grids/game/' + str(game_id) + '?dimensions=' + dim,
-        headers=auth
-    ).json()
+        logger.debug("Fetching %s grid data for game ID %d", asset_type, game_id)
+        grids = requests.get(
+            'https://www.steamgriddb.com/api/v2/grids/game/' + str(game_id) + '?dimensions=' + dim,
+            headers=auth
+        ).json()
+        if not _download_first_grid(grids, asset_type, temp):
+            return False
+        used["steam_appid"] = None
+        used["source"] = "SGDB"
+        return True
 
-    if not _download_first_grid(grids, asset_type, filepath):
+    if not _download_to_target(filepath, _download):
         return False
 
-    _log_download_result(game_name, game_id, None, asset_type, "SGDB", filepath)
+    _log_download_result(game_name, game_id, used["steam_appid"], asset_type,
+                         used["source"], filepath)
     return True
 
 
-def download_cover(slug, auth, verbose=True):
-    return download_asset(slug, auth, "Cover", settings.COVER_DIM, settings.COVER_PATH,
-                          official_only=settings.USE_STEAM_OFFICIAL_ART, verbose=verbose)
+def download_cover(slug, auth, verbose=True, search_name=None, force=False):
+    return download_asset(
+        slug, auth, "Cover", settings.COVER_DIM, settings.COVER_PATH,
+        official_only=settings.USE_STEAM_OFFICIAL_ART, verbose=verbose,
+        search_name=search_name, force=force)
 
 
-def download_banner(slug, auth, verbose=True):
-    return download_asset(slug, auth, "Banner", settings.BANNER_DIM, settings.BANNER_PATH,
-                          official_only=settings.USE_STEAM_OFFICIAL_ART, verbose=verbose)
+def download_banner(slug, auth, verbose=True, search_name=None, force=False):
+    return download_asset(
+        slug, auth, "Banner", settings.BANNER_DIM, settings.BANNER_PATH,
+        official_only=settings.USE_STEAM_OFFICIAL_ART, verbose=verbose,
+        search_name=search_name, force=force)
 
 
 def fetch_all_missing(dbpath, asset_type, verbose=True):
@@ -367,14 +423,14 @@ def fetch_all_missing(dbpath, asset_type, verbose=True):
 
     logger.info("Scanning database for games missing %s: %s", asset_type, dbpath)
     conn = sqlite3.connect(dbpath)
-    c = conn.execute('SELECT slug FROM games')
+    c = conn.execute('SELECT slug, name FROM games')
     games = c.fetchall()
     conn.close()
 
     logger.info("Found %d games in database", len(games))
     count = 0
-    for entry in games:
-        if download_func(entry[0], auth, verbose):
+    for slug, name in games:
+        if download_func(slug, auth, verbose=verbose, search_name=name):
             count += 1
 
     logger.info("Downloaded %d new %s", count, asset_type)

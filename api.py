@@ -51,6 +51,37 @@ def api_meta_refresh():
     return jsonify({"status": "pending"})
 
 
+@bp.route("/api/art/refresh", methods=["POST"])
+def api_art_refresh():
+    """Force-refresh cover and banner art for one game."""
+    data = request.get_json(silent=True) or {}
+    source = str(data.get("source") or "").strip()
+    key = str(data.get("key") or "").strip()
+    name = str(data.get("name") or "").strip()
+    if source not in ("lutris", "steam", "emulator") or not key:
+        return jsonify({"error": "A valid source and key are required"}), 400
+    if Path(key).name != key:
+        return jsonify({"error": "Invalid key"}), 400
+
+    try:
+        if source == "steam":
+            results = steam_source.refresh_art(settings.STEAM_ROOT, key, name)
+        elif source == "emulator":
+            results = emulator_source.refresh_art(key, name or key)
+        else:
+            results = lutris_source.refresh_art(key, name or None)
+    except Exception:  # noqa: BLE001
+        logger.exception("Artwork refresh failed for %s/%s", source, key)
+        return jsonify({"error": "Artwork refresh failed"}), 500
+
+    if not any(results.values()):
+        return jsonify({
+            "error": "Could not refresh artwork",
+            "results": results,
+        }), 502
+    return jsonify({"status": "ok", "results": results})
+
+
 # --- Games ------------------------------------------------------------------
 
 @bp.route("/api/games")

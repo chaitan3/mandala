@@ -472,9 +472,9 @@ def find_emulator_art(key, kind):
     return path if os.path.isfile(path) else None
 
 
-def fetch_emulator_art(key, name, kind, auth=None):
+def fetch_emulator_art(key, name, kind, auth=None, force=False):
     """Download one emulator asset (cover/banner) via SteamGridDB."""
-    if find_emulator_art(key, kind):
+    if find_emulator_art(key, kind) and not force:
         return True
     if auth is None:
         auth = cover_art.get_api_key()
@@ -485,13 +485,26 @@ def fetch_emulator_art(key, name, kind, auth=None):
     asset_type = "Cover" if kind == "cover" else "Banner"
     try:
         ok = cover_art.download_sgdb_asset(
-            name, asset_type, filepath, auth, search_name=art_search_name(name))
+            name, asset_type, filepath, auth, search_name=art_search_name(name),
+            force=force)
     except Exception as exc:  # noqa: BLE001
         logger.warning('Failed to fetch %s art for "%s": %s', asset_type, name, exc)
         return False
     if not ok:
         logger.info('No %s art available for "%s"', asset_type, name)
     return ok
+
+
+def refresh_art(key, name):
+    """Force-refresh an emulator game's cover and banner using its display name."""
+    auth = cover_art.get_api_key()
+    results = {"cover": False, "banner": False}
+    if not auth:
+        logger.warning('No SteamGridDB API key; cannot refresh artwork for "%s"', name)
+        return results
+    for kind in ("cover", "banner"):
+        results[kind] = fetch_emulator_art(key, name, kind, auth, force=True)
+    return results
 
 
 def fetch_missing_art(root=None, readonly=False):

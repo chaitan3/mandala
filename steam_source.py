@@ -519,14 +519,19 @@ def steam_cache_path(steam_root, appid, kind):
 
 
 def find_steam_art(steam_root, appid, kind):
-    """Return a path to Steam art (appcache librarycache first, then our cache)."""
-    path = _find_in_appcache(steam_root, appid, kind)
-    if path:
-        return path
+    """Return a path to Steam art, preferring the most recently updated copy."""
     cache = steam_cache_path(steam_root, appid, kind)
-    if os.path.isfile(cache):
-        return cache
-    return None
+    if not os.path.isfile(cache):
+        cache = None
+    appcache = _find_in_appcache(steam_root, appid, kind)
+    if cache and appcache:
+        try:
+            # A manual artwork refresh writes to our cache; a newer Steam
+            # librarycache update should still win over an old cached copy.
+            return cache if os.path.getmtime(cache) >= os.path.getmtime(appcache) else appcache
+        except OSError:
+            pass
+    return cache or appcache
 
 
 def fetch_steam_art(steam_root, appid, kind, name=None):
@@ -551,6 +556,28 @@ def fetch_steam_art(steam_root, appid, kind, name=None):
     if not ok:
         logger.info("No %s art available for %s", asset_type, label)
     return ok
+
+
+def refresh_art(steam_root, appid, name=None):
+    """Force-refresh a Steam game's cover and banner from the Steam CDN.
+
+    Steam's own ``librarycache`` is read-only, so refreshed files go into
+    Mandala's ``steamcache``. :func:`find_steam_art` prefers that cache.
+    """
+    results = {"cover": False, "banner": False}
+    label = f'"{name}" ({appid})' if name else f"appid {appid}"
+    for kind in ("cover", "banner"):
+        asset_type = "Cover" if kind == "cover" else "Banner"
+        filepath = steam_cache_path(steam_root, appid, kind)
+        try:
+            results[kind] = cover_art.download_steam_asset(
+                appid, asset_type, filepath, force=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to refresh Steam %s art for %s: %s",
+                           asset_type, label, exc)
+        if results[kind]:
+            logger.info("Refreshed Steam %s art for %s", kind, label)
+    return results
 
 
 def fetch_missing_art(steam_root):
