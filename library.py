@@ -113,7 +113,7 @@ def load_steam_games(lutris_cats=None):
     """Return Steam game dicts with categories derived from Steam collections."""
     games = steam_source.list_games(settings.STEAM_ROOT)
     completed = steam_source.get_completed_map()
-    playtimes = steam_source.load_playtimes(settings.STEAM_ROOT)
+    play_stats = steam_source.load_play_stats(settings.STEAM_ROOT)
     collections = steam_source.read_collections(settings.STEAM_ROOT)
 
     # appid -> collection names
@@ -127,8 +127,10 @@ def load_steam_games(lutris_cats=None):
     for g in games:
         appid = g["appid"]
         completed_raw = completed.get(appid)
-        # Steam reports minutes; playtimeRaw is normalized to decimal hours.
-        playtime_hours = util.minutes_to_hours(playtimes.get(appid))
+        stat = play_stats.get(appid, {})
+        playtime_hours = util.minutes_to_hours(stat.get("playtime"))
+        lastplayed_raw = max(stat.get("lastplayed") or 0,
+                             g.get("lastplayed") or 0)
         cnames = app_to_collections.get(appid, [])
         if not cnames:
             cats = ["Steam"]
@@ -150,8 +152,8 @@ def load_steam_games(lutris_cats=None):
             "addedAt": None,
             "playtime": util.parse_playtime(playtime_hours),
             "playtimeRaw": playtime_hours,
-            "lastplayed": util.parse_lastplayed(g.get("lastplayed")),
-            "lastplayedRaw": g.get("lastplayed"),
+            "lastplayed": util.parse_lastplayed(lastplayed_raw),
+            "lastplayedRaw": lastplayed_raw,
             "size": util.parse_size(g.get("size_bytes")),
             "sizeBytes": g.get("size_bytes"),
             "completedAt": util.parse_lastplayed(completed_raw),

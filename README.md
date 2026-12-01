@@ -19,8 +19,10 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
   HowLongToBeat + OpenCritic data (persisted in `metadata.db`), with links to
   the source pages and a per-game metadata refresh button.
 - **Editing**: completion (and, for Lutris games, last-played/play-time and
-  category membership using existing Lutris categories). Steam and emulator
-  sources are read-only apart from completion.
+  category membership using existing Lutris categories). On Lutris games,
+  setting a completion date also moves last played forward when it is missing
+  or earlier than the completion date. Steam and emulator sources are read-only
+  apart from completion.
 - **Add game** for Lutris (name + executable), with background cover fetching.
 - **Artwork**: emulator covers come from SteamGridDB; Lutris covers come from
   SteamGridDB, preferring the official Steam CDN when the game maps to a Steam
@@ -212,6 +214,11 @@ virtualenv interpreter.
 env/bin/python lutris_source.py --covers --banners
 env/bin/python lutris_source.py --sizes
 env/bin/python lutris_source.py --completion-list games.txt
+
+# Repair Lutris last-played from existing completion dates (stop the app first;
+# the real run creates a pga.db backup)
+env/bin/python lutris_source.py --fix-lastplayed --dry-run
+env/bin/python lutris_source.py --fix-lastplayed
 
 # Steam: list games/collections, backfill missing art
 env/bin/python steam_source.py

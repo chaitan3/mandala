@@ -689,15 +689,16 @@ def _find_apps(data):
     return find(data)
 
 
-def load_playtimes(steam_root):
-    """Return {appid: playtime_minutes} from every localconfig.vdf.
+def load_play_stats(steam_root):
+    """Return {appid: {"playtime": minutes, "lastplayed": timestamp}}.
 
-    ``Playtime`` in localconfig.vdf is stored in minutes.
+    ``Playtime`` in localconfig.vdf is stored in minutes; ``LastPlayed`` is a
+    unix timestamp and is often more reliable than the appmanifest field.
     """
-    playtimes = {}
+    stats = {}
     userdata = os.path.join(steam_root, "userdata")
     if not os.path.isdir(userdata):
-        return playtimes
+        return stats
 
     for entry in sorted(os.listdir(userdata)):
         if not entry.isdigit() or entry == "0":
@@ -719,11 +720,31 @@ def load_playtimes(steam_root):
             minutes = _to_int(info.get("Playtime"))
             if minutes is None:
                 minutes = _to_int(info.get("Playtime2"))
-            if minutes is not None:
-                appid = str(appid)
-                if appid not in playtimes or minutes > playtimes[appid]:
-                    playtimes[appid] = minutes
-    return playtimes
+            lastplayed = _to_int(info.get("LastPlayed"))
+            if minutes is None and lastplayed is None:
+                continue
+            appid = str(appid)
+            entry_data = stats.setdefault(
+                appid, {"playtime": None, "lastplayed": None}
+            )
+            if minutes is not None and (
+                    entry_data["playtime"] is None
+                    or minutes > entry_data["playtime"]):
+                entry_data["playtime"] = minutes
+            if lastplayed is not None and (
+                    entry_data["lastplayed"] is None
+                    or lastplayed > entry_data["lastplayed"]):
+                entry_data["lastplayed"] = lastplayed
+    return stats
+
+
+def load_playtimes(steam_root):
+    """Return {appid: playtime_minutes} from every localconfig.vdf."""
+    return {
+        appid: entry["playtime"]
+        for appid, entry in load_play_stats(steam_root).items()
+        if entry["playtime"] is not None
+    }
 
 
 # --- CLI -------------------------------------------------------------------
@@ -760,14 +781,15 @@ def main():
     print()
 
     games = list_games(args.steam_root, include_uninstalled=args.all)
-    playtimes = load_playtimes(args.steam_root)
+    play_stats = load_play_stats(args.steam_root)
     print(f"Found {len(games)} game(s) (use --all to include not-fully-installed):")
     for g in games:
         size = g["size_bytes"]
         size_str = f"{size / (1024 ** 3):.2f} GB" if size is not None else "?"
-        lp = g["lastplayed"]
-        lp_str = lp if lp is not None else "-"
-        pt_str = _format_minutes(playtimes.get(g["appid"]))
+        stat = play_stats.get(g["appid"], {})
+        lp = max(stat.get("lastplayed") or 0, g["lastplayed"] or 0)
+        lp_str = lp if lp else "-"
+        pt_str = _format_minutes(stat.get("playtime"))
         flag = "" if g["installed"] else "  [not fully installed]"
         print(
             f"  {g['name'] or '?':38} appid={g['appid']:>10}  "

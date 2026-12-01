@@ -702,10 +702,27 @@ function closeEditModal() {
     editModal.classList.remove('show');
 }
 
+function applyCompletionToLastplayed() {
+    // Lutris only: keep last played from being earlier than completion.
+    if (!currentGame || currentGame.source !== 'lutris' || !editCompleted.value) return;
+    const completedTs = Math.floor(
+        new Date(editCompleted.value + 'T00:00:00').getTime() / 1000
+    );
+    const lastTs = editLastplayed.value
+        ? Math.floor(new Date(editLastplayed.value).getTime() / 1000)
+        : 0;
+    if (!lastTs || lastTs < completedTs) {
+        editLastplayed.value = toLocalInput(completedTs);
+    }
+}
+
+editCompleted.addEventListener('change', applyCompletionToLastplayed);
+
 editModal.addEventListener('click', e => { if (e.target === editModal) closeEditModal(); });
 document.getElementById('editCancel').addEventListener('click', closeEditModal);
 document.getElementById('editSave').addEventListener('click', async () => {
     if (!currentGame) return;
+    applyCompletionToLastplayed();
     const completed_at = editCompleted.value
         ? Math.floor(new Date(editCompleted.value + 'T00:00:00').getTime() / 1000)
         : null;

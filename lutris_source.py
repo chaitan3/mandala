@@ -7,6 +7,7 @@ import argparse
 import logging
 import threading
 import sqlite3
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -366,6 +367,64 @@ def set_completed(slug, ts):
         conn.close()
 
 
+def fix_lastplayed(database=None, dry_run=False):
+    """Move Lutris lastplayed up to completed_at where missing or earlier."""
+    database = database or settings.LUTRIS_DATABASE
+    completed = get_completed_map()
+    if not completed:
+        logger.info("No completion overrides found")
+        return 0
+    if not os.path.isfile(database):
+        logger.error("Cannot open database: %s", database)
+        return 0
+
+    conn = sqlite3.connect(database)
+    conn.row_factory = sqlite3.Row
+    updates = []
+    try:
+        for slug, ts in completed.items():
+            if not ts or ts <= 0:
+                continue
+            row = conn.execute(
+                "SELECT id, lastplayed FROM games WHERE slug = ?", (slug,)
+            ).fetchone()
+            if row is None:
+                continue
+            last = row["lastplayed"] or 0
+            if last and last >= ts:
+                continue
+            updates.append((row["id"], slug, last, ts))
+
+        if not updates:
+            logger.info("No last-played dates need updating")
+            return 0
+
+        for _game_id, slug, last, ts in updates:
+            logger.info(
+                "%s: lastplayed %s -> %s", slug,
+                (datetime.fromtimestamp(last).strftime("%Y-%m-%d")
+                 if last else "never"),
+                datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+            )
+        if dry_run:
+            logger.info("Dry run: %d game(s) would be updated", len(updates))
+            return len(updates)
+
+        backup = f"{database}.bak-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        shutil.copy2(database, backup)
+        for game_id, _slug, _last, ts in updates:
+            conn.execute(
+                "UPDATE games SET lastplayed = ? WHERE id = ?",
+                (ts, game_id),
+            )
+        conn.commit()
+        logger.info("Updated %d last-played date(s); backup: %s",
+                    len(updates), backup)
+        return len(updates)
+    finally:
+        conn.close()
+
+
 def set_size(slug, size):
     """Cache a computed size for a Lutris slug."""
     conn = _connect_extra()
@@ -701,6 +760,11 @@ def main():
                         help='Path to a games completion list (one "YYYY:" header per year, '
                              'followed by the games completed that year) used to populate '
                              'completed_at.')
+    parser.add_argument('--fix-lastplayed', action='store_true',
+                        help='Set Lutris last played from completion overrides where '
+                             'missing or earlier than the completion date.')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='Show what --fix-lastplayed would change.')
     parser.add_argument('-v', '--verbose', action='store_true',
                         help="Enable verbose output.")
 
@@ -711,6 +775,12 @@ def main():
     if not os.path.isfile(args.lutris_database):
         logger.error("Cannot open database: %s", args.lutris_database)
         sys.exit(1)
+
+    if args.fix_lastplayed:
+        count = fix_lastplayed(args.lutris_database, dry_run=args.dry_run)
+        logger.info("%d game(s) %s", count,
+                    "would be updated" if args.dry_run else "updated")
+        return
 
     root = Path(args.lutris_game_dir or settings.GAMES_ROOT) if (args.lutris_game_dir or settings.GAMES_ROOT) else None
     logger.info("Games root directory: %s", root)
