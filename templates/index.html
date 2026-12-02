@@ -68,10 +68,16 @@ header h1 { font-size: 20px; margin: 0; white-space: nowrap; }
 #sortBy:focus { border-color: var(--accent); }
 #sortDir {
     width: 38px; height: 38px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--panel2); color: var(--text); font-size: 16px; cursor: pointer;
+    background: var(--panel2); color: var(--text); cursor: pointer;
     display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    padding: 0; transition: border-color .12s, background .12s, transform .12s;
 }
-#sortDir:hover { border-color: var(--accent); }
+#sortDir svg {
+    width: 18px; height: 18px; transition: transform .18s ease;
+}
+#sortDir.asc svg { transform: rotate(180deg); }
+#sortDir:hover { border-color: var(--accent); background: var(--panel); }
+#sortDir:active { transform: scale(.96); }
 main { flex: 1; display: flex; overflow: hidden; }
 aside#sidebar {
     width: 210px; background: var(--panel); border-right: 1px solid var(--border);
@@ -195,19 +201,27 @@ aside li button.active { background: var(--accent); color: #fff; }
     #menu-btn { width: 36px; height: 36px; font-size: 18px; }
     #sortControls { gap: 6px; }
     #sortBy { padding: 8px 8px; font-size: 12px; }
-    #sortDir { width: 34px; height: 34px; font-size: 15px; }
+    #sortDir { width: 34px; height: 34px; }
+    #sortDir svg { width: 16px; height: 16px; }
     #search { padding: 8px 10px; font-size: 13px; }
     .toggle button { padding: 7px 9px; font-size: 12px; }
     #add-btn { padding: 7px 10px; font-size: 12px; }
 }
 #edit-btn, #refresh-meta-btn, #refresh-art-btn {
-    margin-top: 16px; width: 100%; padding: 10px; border-radius: 8px;
+    margin-top: 16px; width: 100%; padding: 10px 12px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--panel2); color: var(--text);
-    font-size: 14px; cursor: pointer;
+    font-size: 14px; font-weight: 500; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    transition: border-color .12s, background .12s;
 }
-#edit-btn:hover, #refresh-meta-btn:hover, #refresh-art-btn:hover { border-color: var(--accent); }
+#edit-btn:hover, #refresh-meta-btn:hover, #refresh-art-btn:hover {
+    border-color: var(--accent); background: var(--panel);
+}
 #refresh-meta-btn, #refresh-art-btn { margin-top: 8px; }
 #refresh-meta-btn:disabled, #refresh-art-btn:disabled { opacity: .6; cursor: default; }
+#edit-btn .action-icon, #refresh-meta-btn .action-icon, #refresh-art-btn .action-icon {
+    width: 17px; height: 17px; flex-shrink: 0;
+}
 .modal {
     display: none; position: fixed; inset: 0; z-index: 100;
     background: rgba(0,0,0,.6); align-items: center; justify-content: center; padding: 16px;
@@ -288,7 +302,12 @@ aside li button.active { background: var(--accent); color: #fff; }
             <option value="release">Release date</option>
             <option value="name">Name</option>
         </select>
-        <button id="sortDir" aria-label="Sort direction">↓</button>
+        <button id="sortDir" aria-label="Sort descending">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 4v16"/>
+                <path d="m6 14 6 6 6-6"/>
+            </svg>
+        </button>
     </div>
 </header>
 <main>
@@ -552,9 +571,30 @@ function selectGame(i, card) {
         <div class="row"><span class="k">HLTB Main</span><span id="hltb-main">…</span></div>
         <div class="row"><span class="k">HLTB Main + Sides</span><span id="hltb-plus">…</span></div>
         <div class="row"><span class="k">OpenCritic</span><span id="oc-score">…</span></div>
-        <button id="edit-btn">✏️ Edit</button>
-        <button id="refresh-meta-btn">↻ Refresh metadata</button>
-        <button id="refresh-art-btn">🖼 Refresh artwork</button>`;
+        <button id="edit-btn">
+            <svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9"/>
+                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+            </svg>
+            <span>Edit</span>
+        </button>
+        <button id="refresh-meta-btn">
+            <svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-15-6.7L3 8"/>
+                <path d="M3 3v5h5"/>
+                <path d="M3 12a9 9 0 0 0 15 6.7L21 16"/>
+                <path d="M21 21v-5h-5"/>
+            </svg>
+            <span>Refresh metadata</span>
+        </button>
+        <button id="refresh-art-btn">
+            <svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <circle cx="9" cy="9" r="2"/>
+                <path d="m21 15-5-5L5 21"/>
+            </svg>
+            <span>Refresh artwork</span>
+        </button>`;
     document.getElementById('detail-close').addEventListener('click', closeDetail);
     document.getElementById('edit-btn').addEventListener('click', openEditModal);
     document.getElementById('refresh-meta-btn').addEventListener('click', refreshMetadata);
@@ -623,9 +663,10 @@ async function refreshMetadata() {
     const game = currentGame;
     const btn = document.getElementById('refresh-meta-btn');
     if (!btn) return;
-    const original = btn.textContent;
+    const label = btn.querySelector('span') || btn;
+    const original = label.textContent;
     btn.disabled = true;
-    btn.textContent = 'Refreshing…';
+    label.textContent = 'Refreshing…';
     try {
         const res = await apiFetch('/api/meta/refresh', {
             method: 'POST',
@@ -645,7 +686,7 @@ async function refreshMetadata() {
         alert('Failed to refresh metadata');
     } finally {
         btn.disabled = false;
-        btn.textContent = original;
+        label.textContent = original;
     }
 }
 
@@ -654,9 +695,10 @@ async function refreshArtwork() {
     const game = currentGame;
     const btn = document.getElementById('refresh-art-btn');
     if (!btn) return;
-    const original = btn.textContent;
+    const label = btn.querySelector('span') || btn;
+    const original = label.textContent;
     btn.disabled = true;
-    btn.textContent = 'Refreshing artwork…';
+    label.textContent = 'Refreshing artwork…';
     try {
         const res = await apiFetch('/api/art/refresh', {
             method: 'POST',
@@ -682,7 +724,7 @@ async function refreshArtwork() {
         alert(err.message || 'Failed to refresh artwork');
     } finally {
         btn.disabled = false;
-        btn.textContent = original;
+        label.textContent = original;
     }
 }
 
@@ -1023,10 +1065,16 @@ document.getElementById('viewToggle').addEventListener('click', e => {
 
 const sortBy = document.getElementById('sortBy');
 const sortDir = document.getElementById('sortDir');
+function syncSortDir() {
+    const ascending = state.sortDir === 'asc';
+    sortDir.classList.toggle('asc', ascending);
+    sortDir.setAttribute('aria-label', ascending ? 'Sort ascending' : 'Sort descending');
+}
 // Browser form restoration can restore the select without firing change.
 const searchInput = document.getElementById('search');
 state.sort = sortBy.value || state.sort;
 state.q = searchInput.value.trim();
+syncSortDir();
 
 window.addEventListener('pageshow', () => {
     const restoredSort = sortBy.value || state.sort;
@@ -1046,14 +1094,14 @@ sortBy.addEventListener('change', e => {
     // Alphabetical defaults to ascending (A->Z); the toggle still flips it.
     if (state.sort === 'name' && state.sortDir === 'desc') {
         state.sortDir = 'asc';
-        sortDir.textContent = '↑';
     }
+    syncSortDir();
     sortGames();
     render();
 });
 sortDir.addEventListener('click', () => {
     state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
-    sortDir.textContent = state.sortDir === 'desc' ? '↓' : '↑';
+    syncSortDir();
     sortGames();
     render();
 });

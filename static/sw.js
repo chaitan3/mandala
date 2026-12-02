@@ -1,5 +1,5 @@
 
-const CACHE = 'mandala-v14';
+const CACHE = 'mandala-v15';
 const CORE = ['/', '/manifest.json'];
 
 self.addEventListener('install', e => {
