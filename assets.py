@@ -21,12 +21,12 @@ def lutris(slug, kind):
     return filepath if os.path.isfile(filepath) else None
 
 
-def steam(appid, kind):
+def steam(appid, kind, name=None):
     """Path to Steam art (librarycache or steamcache), or None (triggers fetch)."""
     art = steam_source.find_steam_art(settings.STEAM_ROOT, appid, kind)
     if art:
         return art
-    steam_source.ensure_steam_art_async(settings.STEAM_ROOT, appid, kind)
+    steam_source.ensure_steam_art_async(settings.STEAM_ROOT, appid, kind, name)
     return None
 
 

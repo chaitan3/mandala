@@ -403,7 +403,8 @@ def asset(asset_type, slug):
     safe = Path(slug).name
 
     if source == "steam":
-        path = assets.steam(safe, asset_type)
+        name = request.args.get("name") or None
+        path = assets.steam(safe, asset_type, name)
     elif source == "emulator":
         name = request.args.get("name") or safe
         path = assets.emulator(safe, asset_type, name)

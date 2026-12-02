@@ -11,11 +11,12 @@ import requests
 
 import settings
 import util
+import match_overrides
 
 logger = logging.getLogger(__name__)
 
 STEAM_CDN_FILES = {
-    "Cover": ["library_600x900_2x.jpg"],
+    "Cover": ["library_600x900_2x.jpg", "library_600x900.jpg"],
     "Banner": ["header_2x.jpg", "header.jpg"],
 }
 
@@ -306,6 +307,7 @@ def download_sgdb_asset(name, asset_type, filepath, auth=None, search_name=None,
     if not query_name:
         logger.warning("No name available for %s", asset_type)
         return False
+    query_name = match_overrides.art_name(query_name)
     query = urllib.parse.quote(query_name)
     game_info = search_game(query, auth)
     if not game_info:
@@ -342,6 +344,7 @@ def download_asset(slug, auth, asset_type, dim, path, official_only=False,
     # Lutris slugs are stable, but display names can be edited. Search by the
     # current display name while still storing under the stable slug.
     query_name = (search_name or slug).strip() or slug
+    query_name = match_overrides.art_name(query_name)
     logger.info("Searching for %s: %s", asset_type, query_name)
     game_info = search_game(urllib.parse.quote(query_name), auth)
     if not game_info:

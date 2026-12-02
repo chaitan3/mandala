@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Shared hardcoded overrides for ambiguous game matches.
+
+Entries are keyed either by source/key or by normalized display name. Each
+consumer reads the keys it understands (``hltb``, ``opencritic``, ``art``), so
+the same table can serve metadata, release dates and artwork lookups.
+
+Name keys are matched with :func:`util.norm_name`, making lookups insensitive to
+case, punctuation and repeated whitespace.
+"""
+
+import util
+
+
+MATCH_OVERRIDES = {
+    # Steam 207610 is the 2012 Season One game. HLTB has the exact entry (10250);
+    # OpenCritic's available entry is the Definitive Series (8244), used as the
+    # closest available proxy.
+    ("steam", "207610"): {
+        "hltb": {
+            "query": "The Walking Dead A Telltale Games Series",
+            "id": 10250,
+        },
+        "opencritic": {
+            "query": "The Walking Dead The Telltale Definitive Series",
+            "id": 8244,
+        },
+    },
+    # Emulator ROM names are often shortened. Use the full title for artwork.
+    ("name", "tears of the kingdom"): {
+        "art": "The Legend of Zelda: Tears of the Kingdom",
+    },
+}
+
+
+def by_source_key(source, key):
+    """Return an override for a source/key pair, or None."""
+    if not source or not key:
+        return None
+    return MATCH_OVERRIDES.get((str(source), str(key)))
+
+
+def by_name(name):
+    """Return an override for a display name, matched case-insensitively."""
+    if not name:
+        return None
+    return MATCH_OVERRIDES.get(("name", util.norm_name(name)))
+
+
+def lookup(source=None, key=None, name=None):
+    """Return the most specific override available."""
+    return by_source_key(source, key) or by_name(name)
+
+
+def art_name(name):
+    """Return the artwork search name for a title, or the title unchanged."""
+    entry = by_name(name) or {}
+    return entry.get("art") or name

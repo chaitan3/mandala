@@ -90,6 +90,8 @@ _CONSOLE_ALIASES = {
     "gc": "GameCube", "ngc": "GameCube", "gamecube": "GameCube",
     "wii": "Wii", "wiiu": "Wii U",
     "switch": "Switch", "ns": "Switch", "nswitch": "Switch",
+    "switch2": "Switch 2", "switch_2": "Switch 2", "switch-2": "Switch 2",
+    "ns2": "Switch 2", "nswitch2": "Switch 2",
     "genesis": "Genesis", "megadrive": "Genesis", "md": "Genesis",
     "saturn": "Saturn",
     "dreamcast": "Dreamcast", "dc": "Dreamcast",
@@ -98,7 +100,7 @@ _CONSOLE_ALIASES = {
     "atari2600": "Atari 2600", "atari7800": "Atari 7800",
     "neogeo": "Neo Geo", "ngp": "Neo Geo Pocket",
     "wonderswan": "WonderSwan", "ws": "WonderSwan",
-    "msx": "MSX", "amiga": "Amiga", "c64": "C64",
+    "msx": "MSX", "amiga": "Amiga", "c64": "C64", "dos": "DOS",
 }
 
 _SMALL_WORDS = {"of", "the", "and", "a", "an", "in", "on", "for", "at", "to"}

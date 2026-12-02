@@ -534,47 +534,52 @@ def find_steam_art(steam_root, appid, kind):
     return cache or appcache
 
 
-def fetch_steam_art(steam_root, appid, kind, name=None):
-    """Download one Steam asset (cover/banner) into the steamcache folder.
+def fetch_steam_art(steam_root, appid, kind, name=None, force=False):
+    """Download one Steam asset into the steamcache folder.
 
-    Reuses :func:`cover_art.download_steam_asset`, which resolves the Steam CDN
-    base via ``appdetails`` and downloads the image directly (no SteamGridDB).
+    Official Steam CDN art is tried first. Some games (e.g. Rayman Legends)
+    only have a header image and no 600x900 library cover on the CDN, so fall
+    back to SteamGridDB by display name when the official file is unavailable.
     Returns True if the asset is present afterwards.
     """
-    # If the art is already available (Steam's librarycache or our steamcache),
-    # there's nothing to download.
-    if find_steam_art(steam_root, appid, kind):
+    if not force and find_steam_art(steam_root, appid, kind):
         return True
     filepath = steam_cache_path(steam_root, appid, kind)
     asset_type = "Cover" if kind == "cover" else "Banner"
     label = f'"{name}" ({appid})' if name else f"appid {appid}"
     try:
-        ok = cover_art.download_steam_asset(appid, asset_type, filepath)
+        ok = cover_art.download_steam_asset(
+            appid, asset_type, filepath, force=force)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to fetch %s art for %s: %s", asset_type, label, exc)
-        return False
+        ok = False
+    if not ok and name:
+        logger.info("No official Steam %s for %s; trying SteamGridDB",
+                    asset_type, label)
+        try:
+            ok = cover_art.download_sgdb_asset(
+                name, asset_type, filepath, search_name=name, force=force)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("SteamGridDB fallback failed for %s: %s", label, exc)
+            ok = False
     if not ok:
         logger.info("No %s art available for %s", asset_type, label)
     return ok
 
 
 def refresh_art(steam_root, appid, name=None):
-    """Force-refresh a Steam game's cover and banner from the Steam CDN.
+    """Force-refresh a Steam game's cover and banner.
 
     Steam's own ``librarycache`` is read-only, so refreshed files go into
-    Mandala's ``steamcache``. :func:`find_steam_art` prefers that cache.
+    Mandala's ``steamcache``. Official Steam CDN art is preferred, with a
+    SteamGridDB fallback when the CDN has no matching image (e.g. no 600x900
+    cover for Rayman Legends).
     """
     results = {"cover": False, "banner": False}
     label = f'"{name}" ({appid})' if name else f"appid {appid}"
     for kind in ("cover", "banner"):
-        asset_type = "Cover" if kind == "cover" else "Banner"
-        filepath = steam_cache_path(steam_root, appid, kind)
-        try:
-            results[kind] = cover_art.download_steam_asset(
-                appid, asset_type, filepath, force=True)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to refresh Steam %s art for %s: %s",
-                           asset_type, label, exc)
+        results[kind] = fetch_steam_art(
+            steam_root, appid, kind, name=name, force=True)
         if results[kind]:
             logger.info("Refreshed Steam %s art for %s", kind, label)
     return results

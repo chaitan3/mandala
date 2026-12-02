@@ -409,7 +409,8 @@ function assetUrl(g, view) {
     const type = view === 'cover' ? 'cover' : 'banner';
     let url;
     if (g.source === 'steam') {
-        url = `/assets/${type}/${g.key}?source=steam`;
+        const nm = encodeURIComponent(g.name || '');
+        url = `/assets/${type}/${g.key}?source=steam&name=${nm}`;
     } else if (g.source === 'emulator') {
         const nm = encodeURIComponent(g.name || '');
         url = `/assets/${type}/${g.key}?source=emulator&name=${nm}`;

@@ -29,8 +29,9 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
 - **Artwork**: emulator covers come from SteamGridDB; Lutris covers come from
   SteamGridDB, searching by the current display name and preferring the official
   Steam CDN when the game maps to a Steam app; Steam art comes from the Steam
-  CDN. Missing art shows a placeholder and downloads in the background, and
-  artwork can be force-refreshed from the detail panel.
+  CDN, with a SteamGridDB fallback when the CDN has no suitable image. Missing
+  art shows a placeholder and downloads in the background, and artwork can be
+  force-refreshed from the detail panel.
 - **Installable PWA** (service worker + manifest) for a home-screen app feel.
 
 Everything is read-only for third-party data except a couple of small sidecar

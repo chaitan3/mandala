@@ -27,6 +27,7 @@ from datetime import date
 import settings
 import util
 import cover_art
+import match_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -91,28 +92,13 @@ _STEAM_MONTHS = {
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
 }
 
-# Explicit source/key -> service matches for ambiguous display names.
-# Steam 207610 is the 2012 Season One game. HLTB has the exact entry (10250);
-# OpenCritic's available entry is the Definitive Series (8244), used as the
-# closest available proxy. Keep this small and update as needed.
-_MATCH_OVERRIDES = {
-    ("steam", "207610"): {
-        "hltb": {
-            "query": "The Walking Dead A Telltale Games Series",
-            "id": 10250,
-        },
-        "opencritic": {
-            "query": "The Walking Dead The Telltale Definitive Series",
-            "id": 8244,
-        },
-    },
-}
+# Shared hardcoded overrides (source/key or normalized display name). Kept
+# under this name for callers/tests that referenced it directly.
+_MATCH_OVERRIDES = match_overrides.MATCH_OVERRIDES
 
 
-def _match_for(source, key):
-    if not source or not key:
-        return None
-    return _MATCH_OVERRIDES.get((str(source), str(key)))
+def _match_for(source, key, name=None):
+    return match_overrides.lookup(source=source, key=key, name=name)
 
 
 def _search_name(name):
@@ -637,7 +623,7 @@ def ensure_release(source, key, name, service=None, service_id=None, force=False
             conn.close()
         cached = tm["opencritic_release_date"] if tm else None
         if force or not cached:
-            oc = _opencritic_lookup(name, _match_for(source, key))
+            oc = _opencritic_lookup(name, _match_for(source, key, name))
             if oc:
                 if oc.get("releaseDate"):
                     cached = oc["releaseDate"]
@@ -707,7 +693,7 @@ def lookup(name, source=None, key=None, force_pending=False):
     if not name:
         return {"status": "ready", "data": {}}
     name_key = util.norm_name(name)
-    match = _match_for(source, key)
+    match = _match_for(source, key, name)
     if force_pending and _is_refreshing(name_key):
         return {"status": "pending"}
     conn = _connect()
@@ -740,7 +726,7 @@ def ensure_async(source, key, name):
     if not name:
         return
     name_key = util.norm_name(name)
-    match = _match_for(source, key)
+    match = _match_for(source, key, name)
     try:
         conn = _connect()
         try:
@@ -770,7 +756,7 @@ def refresh_async(source, key, name, service=None, service_id=None):
     if not name:
         return False
     name_key = util.norm_name(name)
-    match = _match_for(source, key)
+    match = _match_for(source, key, name)
     try:
         conn = _connect()
         try:
@@ -961,8 +947,10 @@ def main(argv=None):
               f"{', '.join(sorted(services))}")
         match = None
         for game in entry["games"]:
-            match = _match_for(game.get("source"), game.get("key"))
-            if match:
+            candidate = _match_for(game.get("source"), game.get("key"),
+                                   game.get("name"))
+            if candidate and ("hltb" in candidate or "opencritic" in candidate):
+                match = candidate
                 break
         try:
             results = _fetch_game_meta(name_key, entry["name"], services, match)
