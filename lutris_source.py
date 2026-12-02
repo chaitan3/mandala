@@ -13,6 +13,7 @@ from pathlib import Path
 
 import settings
 import cover_art
+import match_overrides
 import util
 
 logger = logging.getLogger(__name__)
@@ -179,16 +180,19 @@ def slugify(game):
 def _fetch_cover_art(slug, name=None, force=False):
     """Download cover and banner art in a background thread (best-effort)."""
     auth = cover_art.get_api_key()
-    if not auth:
+    overrides = match_overrides.art_urls("lutris", slug)
+    if not auth and not overrides:
         logger.warning("No SteamGridDB API key found, skipping cover art")
         return {"cover": False, "banner": False}
     results = {"cover": False, "banner": False}
     if force or settings.FETCH_COVER_ART:
-        results["cover"] = cover_art.download_cover(
-            slug, auth, search_name=name, force=force)
+        if auth or overrides.get("cover"):
+            results["cover"] = cover_art.download_cover(
+                slug, auth, search_name=name, force=force)
     if force or settings.FETCH_BANNER_ART:
-        results["banner"] = cover_art.download_banner(
-            slug, auth, search_name=name, force=force)
+        if auth or overrides.get("banner"):
+            results["banner"] = cover_art.download_banner(
+                slug, auth, search_name=name, force=force)
     return results
 
 

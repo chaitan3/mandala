@@ -236,6 +236,21 @@ def _download_first_grid(grids, asset_type, filepath):
     return True
 
 
+def _download_url(url, filepath):
+    """Download a direct artwork URL to ``filepath``. Returns True on success."""
+    try:
+        r = requests.get(url, timeout=30)
+    except requests.RequestException as exc:
+        logger.warning("Artwork download failed for %s: %s", url, exc)
+        return False
+    if r.status_code != 200 or not r.content:
+        logger.warning("Artwork URL returned %d for %s", r.status_code, url)
+        return False
+    with open(filepath, 'wb') as f:
+        f.write(r.content)
+    return True
+
+
 def _download_to_target(target, download):
     """Download via ``download(temp_path)`` and atomically replace ``target``.
 
@@ -341,6 +356,24 @@ def download_asset(slug, auth, asset_type, dim, path, official_only=False,
         logger.debug("%s already exists for %s, skipping", asset_type, slug)
         return False
 
+    override_url = match_overrides.art_urls("lutris", slug).get(asset_type.lower())
+    if override_url:
+        logger.info("Using %s artwork override for %s: %s",
+                    asset_type, slug, override_url)
+        if _download_to_target(
+                filepath,
+                lambda temp: _download_url(override_url, temp)):
+            logger.info("Downloaded %s for %s from override -> %s",
+                        asset_type, slug, filepath)
+            return True
+        logger.warning("Artwork override failed for %s; keeping existing art", slug)
+        return False
+
+    if not auth:
+        logger.warning("No SteamGridDB API key; cannot fetch %s for %s",
+                       asset_type, slug)
+        return False
+
     # Lutris slugs are stable, but display names can be edited. Search by the
     # current display name while still storing under the stable slug.
     query_name = (search_name or slug).strip() or slug
@@ -409,8 +442,9 @@ def download_banner(slug, auth, verbose=True, search_name=None, force=False):
 def fetch_all_missing(dbpath, asset_type, verbose=True):
     auth = get_api_key()
     if not auth:
-        logger.error("No SteamGridDB API key found in %s", settings.CONFIG_FILE)
-        return 0
+        logger.warning(
+            "No SteamGridDB API key found in %s; only direct artwork "
+            "overrides will be downloaded", settings.CONFIG_FILE)
 
     if asset_type == "covers":
         download_func = download_cover
@@ -429,6 +463,8 @@ def fetch_all_missing(dbpath, asset_type, verbose=True):
     logger.info("Found %d games in database", len(games))
     count = 0
     for slug, name in games:
+        if not auth and not match_overrides.art_urls("lutris", slug):
+            continue
         if download_func(slug, auth, verbose=verbose, search_name=name):
             count += 1
 
