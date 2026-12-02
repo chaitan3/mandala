@@ -354,11 +354,7 @@ def download_asset(slug, auth, asset_type, dim, path, official_only=False,
 
     def _download(temp):
         if official_only:
-            match = resolve_steam_appid(
-                game_name, source="lutris", name=game_name,
-                auth=auth, game_info=game_info,
-            )
-            steam_app_id = match.get("steam_appid") if match else None
+            steam_app_id = _get_steam_app_id(game_id, auth)
             if steam_app_id:
                 if _download_steam_official(steam_app_id, asset_type, temp):
                     used["steam_appid"] = steam_app_id
