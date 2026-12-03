@@ -31,6 +31,13 @@ MATCH_OVERRIDES = {
     ("name", "tears of the kingdom"): {
         "art": "The Legend of Zelda: Tears of the Kingdom",
     },
+    # HLTB search conflates the 2005 and 2018 God of War games.
+    ("name", "god of war 2018"): {
+        "hltb": {
+            "query": "God of War",
+            "id": 38050,
+        },
+    },
     # Halo Infinite's Steam base app uses multiplayer-branded cover art, while
     # the campaign DLC has no portrait library image. Use campaign key art for
     # this Lutris entry so it does not inherit the multiplayer cover.
