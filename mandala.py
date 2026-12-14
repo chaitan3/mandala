@@ -49,6 +49,7 @@ def _warn_legacy_data():
 def index():
     return render_template("index.html",
                            auth_enabled=settings.AUTH_ENABLED,
+                           arsa_enabled=bool(settings.ARSA_URL),
                            csrf_token=auth.csrf_token())
 
 

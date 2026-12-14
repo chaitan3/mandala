@@ -120,6 +120,8 @@ _cfg = _load(CONFIG_FILE)
 EMULATOR_ROOT = str(_cfg.get("emulator_root") or "")
 STEAM_ROOT = str(_cfg.get("steam_root") or os.environ.get("STEAM_ROOT") or "") or _detect_steam_root()
 GAMES_ROOT = str(_cfg.get("games_root") or "")
+# Base URL of the arsa web endpoint used for the Play button. Empty disables it.
+ARSA_URL = str(_cfg.get("arsa_url") or os.environ.get("ARSA_URL") or "").rstrip("/")
 
 LUTRIS_ENABLED = bool(_cfg.get("lutris_enabled", True))
 STEAM_ENABLED = bool(_cfg.get("steam_enabled", True))
@@ -159,6 +161,7 @@ _CONFIG_TEMPLATE = (
     "# emulator_root = \"/path/to/emulators\"  # one folder per console\n"
     "# steam_root = \"\"                        # auto-detected when omitted\n"
     "# games_root = \"\"                        # base dir for Lutris game paths\n"
+    "# arsa_url = \"\"                          # arsa web base URL for the Play button\n"
     "# lutris_enabled = true\n"
     "# steam_enabled = true\n"
     "# emulator_enabled = true\n"

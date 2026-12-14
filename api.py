@@ -5,6 +5,7 @@ import os
 import logging
 import sqlite3
 from pathlib import Path
+from urllib.parse import urlencode
 
 from flask import Blueprint, jsonify, request, send_from_directory, send_file, abort
 
@@ -80,6 +81,41 @@ def api_art_refresh():
             "results": results,
         }), 502
     return jsonify({"status": "ok", "results": results})
+
+
+@bp.route("/api/play", methods=["POST"])
+def api_play():
+    """Return an arsa web URL that launches this Lutris/Steam game."""
+    data = request.get_json(silent=True) or {}
+    source = str(data.get("source") or "").strip()
+    key = str(data.get("key") or "").strip()
+    if source not in ("lutris", "steam") or not key:
+        return jsonify({"error": "Only Lutris and Steam games can be launched"}), 400
+    if Path(key).name != key:
+        return jsonify({"error": "Invalid game key"}), 400
+    if source == "steam" and not key.isdigit():
+        return jsonify({"error": "Invalid Steam appid"}), 400
+    if not settings.ARSA_URL:
+        return jsonify({"error": "arsa is not configured"}), 503
+
+    games = library.get_all() or []
+    game = next(
+        (g for g in games
+         if g.get("source") == source and str(g.get("key")) == key),
+        None,
+    )
+    if game is None:
+        return jsonify({"error": "Game not found"}), 404
+
+    # Preserve the public Mandala origin when running behind a reverse proxy.
+    proto = (request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip()
+             or request.scheme)
+    host = (request.headers.get("X-Forwarded-Host", "").split(",")[0].strip()
+            or request.host)
+    prefix = request.headers.get("X-Forwarded-Prefix", "").rstrip("/")
+    return_url = f"{proto}://{host}{prefix}/"
+    query = urlencode({"source": source, "key": key, "return": return_url})
+    return jsonify({"url": f"{settings.ARSA_URL.rstrip('/')}/?{query}"})
 
 
 # --- Games ------------------------------------------------------------------
