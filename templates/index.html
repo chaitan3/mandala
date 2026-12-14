@@ -207,6 +207,16 @@ aside li button.active { background: var(--accent); color: #fff; }
     .toggle button { padding: 7px 9px; font-size: 12px; }
     #add-btn { padding: 7px 10px; font-size: 12px; }
 }
+#play-btn {
+    margin: 0 0 14px; width: 100%; padding: 11px 12px; border-radius: 8px;
+    border: 1px solid transparent; background: var(--accent); color: #fff;
+    font-size: 14px; font-weight: 600; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    transition: filter .12s, transform .12s;
+}
+#play-btn:hover { filter: brightness(1.1); }
+#play-btn:active { transform: scale(.98); }
+#play-btn:disabled { opacity: .6; cursor: default; }
 #edit-btn, #refresh-meta-btn, #refresh-art-btn {
     margin-top: 16px; width: 100%; padding: 10px 12px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--panel2); color: var(--text);
@@ -219,7 +229,7 @@ aside li button.active { background: var(--accent); color: #fff; }
 }
 #refresh-meta-btn, #refresh-art-btn { margin-top: 8px; }
 #refresh-meta-btn:disabled, #refresh-art-btn:disabled { opacity: .6; cursor: default; }
-#edit-btn .action-icon, #refresh-meta-btn .action-icon, #refresh-art-btn .action-icon {
+#play-btn .action-icon, #edit-btn .action-icon, #refresh-meta-btn .action-icon, #refresh-art-btn .action-icon {
     width: 17px; height: 17px; flex-shrink: 0;
 }
 .modal {
@@ -376,6 +386,7 @@ aside li button.active { background: var(--accent); color: #fff; }
     </div>
 </div>
 <script>
+const ARSA_ENABLED = {{ 'true' if arsa_enabled else 'false' }};
 const grid = document.getElementById('grid');
 const detail = document.getElementById('detail');
 const content = document.getElementById('content');
@@ -555,6 +566,14 @@ function selectGame(i, card) {
     if (card) card.classList.add('active');
     const g = games[i];
     currentGame = g;
+    const canPlay = ARSA_ENABLED && (g.source === 'lutris' || g.source === 'steam');
+    const playButton = canPlay ? `
+        <button id="play-btn">
+            <svg class="action-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8 5v14l11-7z"/>
+            </svg>
+            <span>Play</span>
+        </button>` : '';
     detail.innerHTML = `
         <div class="detail-header">
             <h2 style="margin:0;font-size:16px">${esc(g.name)}</h2>
@@ -562,6 +581,7 @@ function selectGame(i, card) {
         </div>
         <img class="thumb" src="${assetUrl(g, 'cover')}" alt="${esc(g.name)}">
         <div class="year">${g.source === 'steam' ? '<span class="badge steam">Steam</span>' : (g.source === 'emulator' ? `<span class="badge emulator">${esc(g.console || 'Emulator')}</span>` : '')}${g.year || ''}${g.platform ? ' &middot; ' + esc(g.platform) : ''}</div>
+        ${playButton}
         <div class="row"><span class="k">Last played</span><span>${g.lastplayed || 'Never'}</span></div>
         <div class="row"><span class="k">Play time</span><span>${g.playtime || '0 min'}</span></div>
         <div class="row"><span class="k">Size</span><span>${g.size || '—'}</span></div>
@@ -599,6 +619,8 @@ function selectGame(i, card) {
     document.getElementById('edit-btn').addEventListener('click', openEditModal);
     document.getElementById('refresh-meta-btn').addEventListener('click', refreshMetadata);
     document.getElementById('refresh-art-btn').addEventListener('click', refreshArtwork);
+    const playBtn = document.getElementById('play-btn');
+    if (playBtn) playBtn.addEventListener('click', playGame);
     loadMeta(g);
     if (isMobile()) openDetail();
 }
@@ -723,6 +745,32 @@ async function refreshArtwork() {
     } catch (err) {
         alert(err.message || 'Failed to refresh artwork');
     } finally {
+        btn.disabled = false;
+        label.textContent = original;
+    }
+}
+
+async function playGame() {
+    if (!currentGame) return;
+    const game = currentGame;
+    const btn = document.getElementById('play-btn');
+    if (!btn) return;
+    const label = btn.querySelector('span') || btn;
+    const original = label.textContent;
+    btn.disabled = true;
+    label.textContent = 'Starting…';
+    try {
+        const res = await apiFetch('/api/play', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: game.source, key: game.key })
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) { /* ignore */ }
+        if (!res.ok) throw new Error(data.error || 'Could not start game');
+        window.location.href = data.url;
+    } catch (err) {
+        alert(err.message || 'Could not start game');
         btn.disabled = false;
         label.textContent = original;
     }

@@ -18,7 +18,9 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
 - **Detail panel** with play time, size, completion, release date, and async
   HowLongToBeat + OpenCritic data (persisted in `metadata.db`), with links to
   the source pages, a per-game metadata refresh button, and a per-game artwork
-  refresh button.
+  refresh button. When `arsa_url` is configured, Lutris and Steam games also get
+  a **Play** button that launches them through arsa and streams the session in
+  the browser; ending the session or quitting the game returns to Mandala.
 - **Editing**: completion (and, for Lutris games, last-played/play-time and
   category membership using existing Lutris categories). Lutris and emulator
   games also get last-played/play-time editing; emulator categories add extra
@@ -131,6 +133,10 @@ emulator_root = "/mnt/nas/Games/emulators"
 
 # Category for newly added Lutris games.
 # default_category = "AAA"
+
+# Base URL of the arsa web endpoint. When set, Lutris and Steam games get a
+# Play button that opens arsa and returns here when the game/session ends.
+# arsa_url = "https://play.example.com"
 
 # Library cache lifetime and periodic background refresh. Durations accept
 # "30s" / "10m" / "6h" / "1d" (or plain seconds); refresh_interval = 0 disables
