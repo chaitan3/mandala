@@ -140,9 +140,10 @@ USE_STEAM_OFFICIAL_ART = bool(_cfg.get("prefer_official_steam", True))
 
 LOG_LEVEL = str(_cfg.get("log_level", "INFO")).upper()
 
-# Optional authentication (disabled by default). Enable with:
-#   python mandala.py --set-password
-AUTH_ENABLED = bool(_cfg.get("auth_enabled", False))
+# Authentication is enabled by default. On first start without a password,
+# the app prompts for one (same as: python mandala.py --set-password).
+# Set auth_enabled = false in config.toml to disable it.
+AUTH_ENABLED = bool(_cfg.get("auth_enabled", True))
 AUTH_PASSWORD_HASH = str(
     _cfg.get("auth_password_hash")
     or os.environ.get("MANDALA_PASSWORD_HASH")
@@ -151,7 +152,7 @@ AUTH_PASSWORD_HASH = str(
     or ""
 )
 AUTH_SESSION_SECRET = str(_cfg.get("auth_session_secret") or "")
-AUTH_SESSION_DAYS = _int(_cfg.get("auth_session_days", 30), 30)
+AUTH_SESSION_DAYS = _int(_cfg.get("auth_session_days", 90), 90)
 AUTH_COOKIE_SECURE = str(_cfg.get("auth_cookie_secure", "auto")).lower()
 AUTH_LOGIN_RATE_LIMIT = _int(_cfg.get("auth_login_rate_limit", 5), 5)
 
@@ -173,10 +174,10 @@ _CONFIG_TEMPLATE = (
     "# fetch_banner = true\n"
     "# prefer_official_steam = true\n"
     "# log_level = \"INFO\"\n"
-    "# auth_enabled = false\n"
-    "# auth_password_hash = \"\"                 # set with --set-password\n"
+    "# auth_enabled = true\n"
+    "# auth_password_hash = \"\"                 # set on first start or with --set-password\n"
     "# auth_session_secret = \"\"                # auto-generated if omitted\n"
-    "# auth_session_days = 30\n"
+    "# auth_session_days = 90\n"
     "# auth_cookie_secure = \"auto\"             # auto | true | false\n"
     "# auth_login_rate_limit = 5                # attempts/minute per IP\n"
 )

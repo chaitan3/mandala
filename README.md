@@ -81,15 +81,6 @@ Then open <http://127.0.0.1:5000>.
 `app.py` remains as a compatibility shim, so existing `python app.py` commands
 still work.
 
-There's also `run_app.sh`, a convenience wrapper that kills any running copy,
-starts the app in the background with the `env/` virtualenv, and writes output
-to `daemon.log`:
-
-```bash
-./run_app.sh
-tail -f daemon.log
-```
-
 ## Configuration
 
 Settings live in a small TOML file:
@@ -193,18 +184,21 @@ art caches. Auth settings and the session secret move with the config, so
 existing sessions stay valid. If the old folder exists and the new config is
 missing, the app logs a warning instead of silently starting empty.
 
-## Authentication (optional)
+## Authentication
 
-Authentication is **off by default**. To require a password:
+Password authentication is **enabled by default**. On first start without a
+configured password, Mandala asks for a password and confirmation (the same
+prompt as `--set-password`) before serving requests. To set or change the
+password explicitly:
 
 ```bash
 env/bin/python mandala.py --set-password
 ```
 
-This stores a password hash and sets `auth_enabled = true` in `config.toml`; the
-app asks for the password on the next start. Sessions last 30 days by default
-(`auth_session_days`), a per-session CSRF token protects edits, and failed
-logins are rate-limited (`auth_login_rate_limit`, per IP).
+This stores a password hash and sets `auth_enabled = true` in `config.toml`;
+the app asks for the password on the next start. Sessions last 90 days by
+default (`auth_session_days`), a per-session CSRF token protects edits, and
+failed logins are rate-limited (`auth_login_rate_limit`, per IP).
 
 When enabled, every route except `/login` is protected. Use HTTPS if you expose
 the app beyond localhost; `auth_cookie_secure = "auto"` marks the session cookie
@@ -212,7 +206,7 @@ Secure only for HTTPS requests (or when a proxy sends
 `X-Forwarded-Proto: https`). If `auth_session_secret` is omitted, one is generated
 and saved on first start. Logging out also clears the service-worker caches.
 
-To turn it off again, set `auth_enabled = false` in `config.toml`.
+To turn authentication off, set `auth_enabled = false` in `config.toml`.
 
 ## Command-line tools
 
@@ -265,7 +259,6 @@ missing release dates from the Steam Store API, falling back to OpenCritic;
 ## Debugging help
 
 **Turn up logging.** Set `log_level = "DEBUG"` in `config.toml` and restart.
-If you start via `run_app.sh`, output goes to `daemon.log`.
 
 **The startup log is a good first stop.** On boot the app logs the data dir and
 per-source build timings, e.g.:

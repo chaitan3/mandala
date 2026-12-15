@@ -1,15 +1,17 @@
-"""Optional single-password authentication.
+"""Single-password authentication.
 
-Disabled unless ``auth_enabled`` is set in the config. When enabled it guards
-every route except ``/login``, using Flask's signed-cookie session, a per-session
-CSRF token, and a small in-memory failed-login rate limit.
+Enabled by default; ``auth_enabled = false`` in the config disables it. On first
+start without a password, startup prompts for one (same as ``--set-password``).
+When enabled it guards every route except ``/login``, using Flask's signed-cookie
+session, a per-session CSRF token, and a small in-memory failed-login rate limit.
 
-Enable it with::
+Set or change the password with::
 
     python mandala.py --set-password
 """
 
 import hmac
+import sys
 import time
 import secrets
 import logging
@@ -140,23 +142,35 @@ def set_password(password):
     hashed = generate_password_hash(password)
     settings.write_config_value("auth_password_hash", hashed)
     settings.write_config_value("auth_enabled", True)
+    settings.AUTH_PASSWORD_HASH = hashed
+    settings.AUTH_ENABLED = True
     return hashed
 
 
-def prompt_and_set_password():
+def prompt_and_set_password(startup=False):
     import getpass
-    password = getpass.getpass("New password: ")
-    if not password:
-        print("Password cannot be empty.")
+    try:
+        password = getpass.getpass("New password: ")
+        if not password:
+            print("Password cannot be empty.")
+            return False
+        confirm = getpass.getpass("Confirm password: ")
+    except (EOFError, KeyboardInterrupt):
+        print("\nPassword setup cancelled.", file=sys.stderr)
         return False
-    confirm = getpass.getpass("Confirm password: ")
     if password != confirm:
         print("Passwords do not match.")
         return False
     set_password(password)
     print(f"Password set; authentication enabled in {settings.CONFIG_FILE}")
-    print("Restart the app to apply it.")
+    if not startup:
+        print("Restart the app to apply it.")
     return True
+
+
+def needs_password():
+    """True when authentication is enabled but no valid password hash is set."""
+    return bool(settings.AUTH_ENABLED) and not _valid_hash(settings.AUTH_PASSWORD_HASH)
 
 
 def init_app(app):
@@ -166,9 +180,11 @@ def init_app(app):
     if getattr(app, "_mandala_auth", False):
         return True
 
-    if not _valid_hash(settings.AUTH_PASSWORD_HASH):
-        _fail("Authentication is enabled but auth_password_hash is missing or invalid. "
-              "Run: python mandala.py --set-password")
+    if needs_password():
+        print("Authentication is enabled but no password is set.")
+        if not prompt_and_set_password(startup=True):
+            _fail("Authentication requires a password. "
+                  "Run: python mandala.py --set-password")
 
     app.secret_key = _ensure_session_secret()
     app.config.update(
