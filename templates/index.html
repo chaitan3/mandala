@@ -397,6 +397,18 @@ let games = [];
 let gamesRequestId = 0;
 let artVersion = 0;
 let currentGame = null;
+// Restore the game/category that Mandala returned to after a stream.
+const initialParams = new URLSearchParams(window.location.search);
+const initialCategory = initialParams.get('category');
+if (initialCategory) state.category = initialCategory;
+let pendingGame = null;
+{
+    const rawGame = initialParams.get('game') || '';
+    const sep = rawGame.indexOf(':');
+    if (sep > 0 && sep < rawGame.length - 1) {
+        pendingGame = { source: rawGame.slice(0, sep), key: rawGame.slice(sep + 1) };
+    }
+}
 const isMobile = () => window.matchMedia('(max-width: 900px)').matches;
 
 const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
@@ -523,6 +535,17 @@ async function loadGames() {
     games = data;
     sortGames();
     render();
+    if (pendingGame) {
+        const target = pendingGame;
+        pendingGame = null;
+        const idx = games.findIndex(g =>
+            g.source === target.source && String(g.key) === String(target.key));
+        if (idx !== -1) {
+            const card = grid.querySelectorAll('.card')[idx];
+            selectGame(idx, card);
+            if (card) card.scrollIntoView({ block: 'nearest' });
+        }
+    }
 }
 
 async function refreshLibrary() {
@@ -763,7 +786,11 @@ async function playGame() {
         const res = await apiFetch('/api/play', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ source: game.source, key: game.key })
+            body: JSON.stringify({
+                source: game.source,
+                key: game.key,
+                category: state.category
+            })
         });
         let data = {};
         try { data = await res.json(); } catch (_) { /* ignore */ }
@@ -1194,8 +1221,10 @@ document.addEventListener('visibilitychange', () => {
     refreshLibrary().catch(() => {});
 });
 
-loadCategories();
-loadGames();
+(async () => {
+    await loadCategories();
+    await loadGames();
+})();
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js'));

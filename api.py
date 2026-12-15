@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import urlencode
 
+import requests
 from flask import Blueprint, jsonify, request, send_from_directory, send_file, abort
 
 import settings
@@ -83,9 +84,56 @@ def api_art_refresh():
     return jsonify({"status": "ok", "results": results})
 
 
+def _arsa_controller_launch(source, key, return_url):
+    """Ask arsa's loopback controller for a single-use browser launch grant.
+
+    Returns ``(grant, error, status_code)``.
+    """
+    token_path = Path(settings.ARSA_CONTROLLER_TOKEN_FILE).expanduser()
+    try:
+        token = token_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        logger.warning("arsa controller token unavailable at %s: %s", token_path, exc)
+        return None, (
+            "arsa controller token unavailable; start arsa-server with "
+            "--web --web-control"
+        ), 503
+    if not token:
+        return None, (
+            "arsa controller token is empty; restart arsa-server with --web-control"
+        ), 503
+
+    url = f"{settings.ARSA_CONTROLLER_URL}/controller/launch"
+    try:
+        response = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            json={"source": source, "key": key, "return": return_url},
+            timeout=5,
+            proxies={"http": None, "https": None},
+        )
+    except requests.RequestException:
+        logger.exception("arsa controller request failed")
+        return None, "Could not reach the arsa controller", 503
+
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if response.status_code != 200:
+        message = payload.get("error") if isinstance(payload, dict) else None
+        message = message or f"arsa controller returned HTTP {response.status_code}"
+        logger.warning("arsa controller launch rejected: %s", message)
+        return None, message, 502
+    grant = payload.get("grant") if isinstance(payload, dict) else None
+    if not isinstance(grant, str) or not grant:
+        return None, "arsa controller returned no launch grant", 502
+    return grant, None, 200
+
+
 @bp.route("/api/play", methods=["POST"])
 def api_play():
-    """Return an arsa web URL that launches this Lutris/Steam game."""
+    """Return a one-time arsa web URL that launches this Lutris/Steam game."""
     data = request.get_json(silent=True) or {}
     source = str(data.get("source") or "").strip()
     key = str(data.get("key") or "").strip()
@@ -107,15 +155,24 @@ def api_play():
     if game is None:
         return jsonify({"error": "Game not found"}), 404
 
-    # Preserve the public Mandala origin when running behind a reverse proxy.
+    # Preserve the public Mandala origin when running behind a reverse proxy,
+    # and reopen this game (and its current category, when filtered) on return.
     proto = (request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip()
              or request.scheme)
     host = (request.headers.get("X-Forwarded-Host", "").split(",")[0].strip()
             or request.host)
     prefix = request.headers.get("X-Forwarded-Prefix", "").rstrip("/")
-    return_url = f"{proto}://{host}{prefix}/"
-    query = urlencode({"source": source, "key": key, "return": return_url})
-    return jsonify({"url": f"{settings.ARSA_URL.rstrip('/')}/?{query}"})
+    return_params = {"game": f"{source}:{key}"}
+    category = str(data.get("category") or "").strip()
+    if category and category != "all":
+        return_params["category"] = category
+    return_url = f"{proto}://{host}{prefix}/?{urlencode(return_params)}"
+
+    grant, error, status = _arsa_controller_launch(source, key, return_url)
+    if error:
+        return jsonify({"error": error}), status
+    query = urlencode({"grant": grant})
+    return jsonify({"url": f"{settings.ARSA_URL.rstrip('/')}/play?{query}"})
 
 
 # --- Games ------------------------------------------------------------------

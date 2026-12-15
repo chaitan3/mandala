@@ -18,9 +18,11 @@ basic editing. It's a single Flask app plus a handful of command-line helpers.
 - **Detail panel** with play time, size, completion, release date, and async
   HowLongToBeat + OpenCritic data (persisted in `metadata.db`), with links to
   the source pages, a per-game metadata refresh button, and a per-game artwork
-  refresh button. When `arsa_url` is configured, Lutris and Steam games also get
-  a **Play** button that launches them through arsa and streams the session in
-  the browser; ending the session or quitting the game returns to Mandala.
+  refresh button. When `arsa_url` is configured (and arsa runs with
+  `--web --web-control`), Lutris and Steam games also get a **Play** button that
+  obtains a one-time launch grant from arsa, streams the session in the browser,
+  and returns to Mandala with that game’s detail and active category restored
+  when the session or game ends.
 - **Editing**: completion (and, for Lutris games, last-played/play-time and
   category membership using existing Lutris categories). Lutris and emulator
   games also get last-played/play-time editing; emulator categories add extra
@@ -127,7 +129,12 @@ emulator_root = "/mnt/nas/Games/emulators"
 
 # Base URL of the arsa web endpoint. When set, Lutris and Steam games get a
 # Play button that opens arsa and returns here when the game/session ends.
+# Mandala asks arsa for a single-use launch grant over loopback using the token
+# arsa writes when started with --web-control. Return to the same game/category.
 # arsa_url = "https://play.example.com"
+# Only needed to override defaults:
+# arsa_controller_url = "http://127.0.0.1:4792"
+# arsa_controller_token_file = ""     # default: ~/.local/share/arsa/controller_token
 
 # Library cache lifetime and periodic background refresh. Durations accept
 # "30s" / "10m" / "6h" / "1d" (or plain seconds); refresh_interval = 0 disables

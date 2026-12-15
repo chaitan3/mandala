@@ -122,6 +122,19 @@ STEAM_ROOT = str(_cfg.get("steam_root") or os.environ.get("STEAM_ROOT") or "") o
 GAMES_ROOT = str(_cfg.get("games_root") or "")
 # Base URL of the arsa web endpoint used for the Play button. Empty disables it.
 ARSA_URL = str(_cfg.get("arsa_url") or os.environ.get("ARSA_URL") or "").rstrip("/")
+# Loopback arsa controller used by Mandala to request one-time launch grants.
+# Defaults to arsa's standard --web-listen address; override only if it differs.
+ARSA_CONTROLLER_URL = str(
+    _cfg.get("arsa_controller_url")
+    or os.environ.get("ARSA_CONTROLLER_URL")
+    or "http://127.0.0.1:4792"
+).rstrip("/")
+# Shared with arsa (arsa creates this file when started with --web-control).
+ARSA_CONTROLLER_TOKEN_FILE = os.path.expanduser(str(
+    _cfg.get("arsa_controller_token_file")
+    or os.environ.get("ARSA_CONTROLLER_TOKEN_FILE")
+    or os.path.join(DATA_HOME, "arsa", "controller_token")
+))
 
 LUTRIS_ENABLED = bool(_cfg.get("lutris_enabled", True))
 STEAM_ENABLED = bool(_cfg.get("steam_enabled", True))
@@ -163,6 +176,8 @@ _CONFIG_TEMPLATE = (
     "# steam_root = \"\"                        # auto-detected when omitted\n"
     "# games_root = \"\"                        # base dir for Lutris game paths\n"
     "# arsa_url = \"\"                          # arsa web base URL for the Play button\n"
+    "# arsa_controller_url = \"\"                # optional; default http://127.0.0.1:4792\n"
+    "# arsa_controller_token_file = \"\"         # optional; default $XDG_DATA_HOME/arsa/controller_token\n"
     "# lutris_enabled = true\n"
     "# steam_enabled = true\n"
     "# emulator_enabled = true\n"

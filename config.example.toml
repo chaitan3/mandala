@@ -22,6 +22,13 @@ emulator_root = "/mnt/nas/Games/emulators"
 # redirects back here when the game exits or the stream is ended.
 # arsa_url = "https://play.example.com"
 
+# Loopback arsa controller used to request one-time launch grants. arsa must
+# run with --web --web-control; it writes the bearer token file itself.
+# Only set these to override the defaults if arsa uses a different listen
+# address or your data directory is not shared.
+# arsa_controller_url = "http://127.0.0.1:4792"
+# arsa_controller_token_file = ""     # default: ~/.local/share/arsa/controller_token
+
 # Enable/disable each source (all true by default).
 # lutris_enabled = true
 # steam_enabled = true
