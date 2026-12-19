@@ -84,8 +84,10 @@ _OPCRITIC_BASE = "https://api.opencritic.com"
 _OPCRITIC_AUTH = "Bearer " + base64.b64encode(_OPCRITIC_API_KEY.encode()).decode()
 
 _HLTB_BASE = "https://howlongtobeat.com/"
-_HLTB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36")
+# HLTB's F5 challenge rejects browser-like User-Agents from non-browser HTTP
+# clients; a stable, honest application UA avoids it (same approach as the
+# howlongtobeatpy 1.0.25 fix).
+_HLTB_UA = "mandala/1.0 (+self-hosted game library)"
 _HLTB_HEADERS = {"User-Agent": _HLTB_UA, "Referer": _HLTB_BASE}
 _STEAM_MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
